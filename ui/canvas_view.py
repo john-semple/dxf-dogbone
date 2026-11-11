@@ -87,10 +87,11 @@ class Viewer:
 
     # ------------------------------------------------------------ model
 
-    def set_model(self, state: ModelState) -> None:
+    def set_model(self, state: ModelState, *, refit: bool = True) -> None:
         self._drawables = [e for e in state.primitives if not isinstance(e, PassThrough)]
         self.fold_eids = set(state.fold_eids)  # M5b: draw-time fold color
-        self.fit()
+        if refit:
+            self.fit()
         self.redraw()
 
     def fit(self) -> None:

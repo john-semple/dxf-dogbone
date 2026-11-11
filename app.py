@@ -20,8 +20,8 @@ from ui.canvas_view import Viewer
 from ui.collapsible import Sidebar
 from ui.fold_panel import FoldPanel
 from ui.rounded_button import RoundedButton, quiet_button
-from ui.trim_panel import TrimPanel
 from ui.theme import COLORS as THEME, apply as theme_apply, font as theme_font
+from ui.tools_panel import ToolsPanel
 import ui.messages as msg
 
 _TITLE = "DXF Dogbone"
@@ -195,18 +195,24 @@ class App:
                                on_radius_change=self.on_radius_change,
                                command_parent=self.sidebar.pin)
         self.panel.commands.pack(fill=tk.X)
-        self.panel.dogbone.pack(fill=tk.X, pady=(0, 6))
         self.viewer = Viewer(root, on_status=self.mouse_var.set)
         self.fold_panel = FoldPanel(
             rail, self.viewer, self.model,
-            on_status=self.status_var.set)
+            on_status=self.status_var.set,
+            on_enter=lambda: self._exit_sibling_modes("fold"))
         self.fold_panel.pack(fill=tk.X, side=tk.TOP)
-        # ADR-025: manual trim panel (stack is created with the workflow;
-        # the panel gets it at _ensure_workflow time)
-        self.trim_panel = TrimPanel(
+        self.panel.dogbone.pack(fill=tk.X, pady=(0, 6))
+        # ADR-025 / ADR-033 / ADR-036: Tools column
+        self.tools_panel = ToolsPanel(
             rail, self.viewer, self.model,
-            on_status=self.status_var.set)
-        self.trim_panel.pack(fill=tk.X, side=tk.TOP)
+            on_status=self.status_var.set,
+            on_enter_tool=lambda _key: self._exit_sibling_modes("tools"),
+            get_radius_mm=self._tool_radius_mm)
+        self.tools_panel.pack(fill=tk.X, side=tk.TOP)
+        self.trim_panel = self.tools_panel.trim_panel
+        self.extend_panel = self.tools_panel.extend_panel
+        self.complete_panel = self.tools_panel.complete_panel
+        self.radius_panel = self.tools_panel.radius_panel
         self.viewer.canvas.pack(fill=tk.BOTH, expand=True)
         # Widget, not a canvas item: pan moves every canvas item, and
         # redraw deletes them. place() stays centered on resize.
@@ -269,9 +275,11 @@ class App:
             self.viewer.canvas.bind("<MouseWheel>", self.viewer._on_wheel)
 
     def _on_escape(self, _ev=None):
-        """Esc works when focus has left the canvas. Fold, then trim,
-        then a corner pick. ``return "break"`` so the canvas handler
-        and this one do not both run."""
+        """Esc works when focus has left the canvas. Fold / trim / connect /
+        complete, then a corner pick. ``return "break"`` so the canvas
+        handler and this one do not both run."""
+        from ui.complete_fsm import CompleteMode
+        from ui.extend_fsm import ExtendMode
         from ui.fold_panel import FoldMode
         from ui.trim_panel import TrimMode
 
@@ -283,18 +291,43 @@ class App:
                 and self.trim_panel.fsm.mode == TrimMode.ON):
             self.trim_panel._on_esc(None)
             return "break"
+        if (self.extend_panel is not None
+                and self.extend_panel.fsm.mode == ExtendMode.ON):
+            self.extend_panel._on_esc(None)
+            return "break"
+        if (self.complete_panel is not None
+                and self.complete_panel.fsm.mode == CompleteMode.ON):
+            self.complete_panel._on_esc(None)
+            return "break"
+        from ui.radius_fsm import RadiusMode
+        if (self.radius_panel is not None
+                and self.radius_panel.fsm.mode == RadiusMode.ON):
+            self.radius_panel._on_esc(None)
+            return "break"
         if self.workflow is not None:
             self.workflow._on_esc(None)
             self._update_confirm()
             return "break"
         return None
 
+    def _exit_sibling_modes(self, keep: str) -> None:
+        """ADR-033: at most one of fold or a Tools-column tool is ON."""
+        if keep != "fold" and self.fold_panel is not None:
+            self.fold_panel.force_exit()
+        if keep != "tools" and self.tools_panel is not None:
+            self.tools_panel.force_exit_all()
+
+    def _tool_radius_mm(self) -> float | None:
+        """ADR-036: fillet R = Dogbone panel tool diameter / 2."""
+        dia = self.panel.diameter_mm()
+        if dia is None:
+            return None
+        return dia / 2.0
+
     def _toggle_trim_mode(self, _ev=None) -> None:
-        from ui.fold_panel import FoldMode
-        if self.fold_panel is not None and self.fold_panel.fsm.mode == FoldMode.ON:
-            self.status_var.set("Exit fold mode first (Esc), then T for trim.")
-            return
-        self.trim_panel.toggle_mode()
+        """T key: toggle Trim via the Tools button column."""
+        if self.tools_panel is not None:
+            self.tools_panel._on_tool_click("trim")
         self._update_confirm()
 
     def _ensure_workflow(self) -> None:
@@ -310,20 +343,16 @@ class App:
             # ADR-027: fold designation abandons redo through it too.
             # on_change keeps the Undo/Redo buttons in step with pushes
             # that do not go through the workflow (trim confirm).
-            self.trim_panel.model = self.model
-            self.trim_panel.stack = stack
+            self.tools_panel.model = self.model
+            self.tools_panel.stack = stack
             self.fold_panel.stack = stack
             stack.on_change = self.workflow._notify_queue
             self._update_confirm()
 
     def _exit_edit_modes(self) -> None:
-        """Fold and trim must not keep the previous file's bindings or pick."""
-        if self.fold_panel.fsm.mode.name == "ON":
-            self.fold_panel.toggle_mode()
-        if self.trim_panel.fsm.mode.name == "ON":
-            self.trim_panel.toggle_mode()
-        self.trim_panel.fsm._clear_pick()
-        self.trim_panel._clear_overlays()
+        """Edit modes must not keep the previous file's bindings or pick."""
+        self._exit_sibling_modes("")
+        self.tools_panel.clear_previews()
 
     def _retarget_model(
         self,
@@ -341,8 +370,8 @@ class App:
         self.workflow.queue.model = model
         self.workflow.stack = stack
         self.workflow.queue.stack = stack
-        self.trim_panel.model = model
-        self.trim_panel.stack = stack
+        self.tools_panel.model = model
+        self.tools_panel.stack = stack
         self.fold_panel.model = model
         self.fold_panel.stack = stack
         self.workflow.queue.clear()
@@ -437,10 +466,8 @@ class App:
         self._update_confirm()
         if self.fold_panel is not None:
             self.fold_panel.on_model_change()
-        # ADR-025: a pending trim preview is stale after undo — drop it
-        if self.trim_panel is not None:
-            self.trim_panel.fsm._clear_pick()
-            self.trim_panel._clear_overlays()
+        # Pending manual-edit previews are stale after undo — drop them
+        self._clear_manual_edit_previews()
 
     def on_redo(self) -> None:
         if self.workflow is None:
@@ -449,9 +476,11 @@ class App:
         self._update_confirm()
         if self.fold_panel is not None:
             self.fold_panel.on_model_change()
-        if self.trim_panel is not None:
-            self.trim_panel.fsm._clear_pick()
-            self.trim_panel._clear_overlays()
+        self._clear_manual_edit_previews()
+
+    def _clear_manual_edit_previews(self) -> None:
+        if self.tools_panel is not None:
+            self.tools_panel.clear_previews()
 
     def on_revert(self) -> None:
         if self.workflow is None or self.model is None:
@@ -462,9 +491,7 @@ class App:
         self._update_confirm()
         if self.fold_panel is not None:
             self.fold_panel.on_model_change()
-        if self.trim_panel is not None:
-            self.trim_panel.fsm._clear_pick()
-            self.trim_panel._clear_overlays()
+        self._clear_manual_edit_previews()
 
     def on_radius_change(self) -> None:
         if self.workflow is not None:

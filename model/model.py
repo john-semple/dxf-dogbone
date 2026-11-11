@@ -4,8 +4,8 @@ ADR-001 deep-copy snapshots; ADR-012 reconciliation; ADR-015(c) arc n<seq>
 minting + (k) model-legal run re-derivation via geometry.runs (model may
 import geometry, never rules — SPEC §11.1). The undo STACK and
 Revert-to-Original are M4 scope; this class provides the operations M2's
-ADR-012 tests need. apply_edit is the ADR-025 manual-edit mutation
-(trim-to-closest / stray-delete).
+ADR-012 tests need. apply_edit is the ADR-025 / ADR-033 manual-edit
+mutation (trim / stray-delete / bridge insert / arc→circle).
 """
 from __future__ import annotations
 
@@ -188,16 +188,21 @@ class Model:
                 st.flag_decisions[f.eid] = f.decision
 
     def apply_edit(self, res: EditResult) -> None:
-        """ADR-025 manual-edit mutation (CONTRACTS §1):
-        - deletions (stray rule): removed from primitives AND scrubbed
-          from fold_eids and flag_decisions (a designated fold that no
-          longer exists must not linger; a trimmed fold KEEPS its eid
-          and designation),
+        """ADR-025 / ADR-033 manual-edit mutation (CONTRACTS §1):
+        - deletions: removed from primitives AND scrubbed from fold_eids
+          and flag_decisions (a designated fold that no longer exists
+          must not linger; a trimmed fold KEEPS its eid and designation),
+        - additions (ADR-033): each entity is appended with a freshly
+          minted ``n<seq>`` eid (placeholder eids from the engine are
+          discarded); additions never join fold_eids,
         - trims: Seg-only, applied via replace(a=..., b=...) on the
           entity carrying trims[0].eid (the promoted-run eid resolves to
           the run's entities; plain members AND registered composites
           both reposition — the whole run moves per ADR-025),
-        - every referenced eid must be present (asserts).
+        - every referenced deletion eid must be present (asserts).
+        Deletions run before additions so arc→circle can delete+insert
+        in one result; trims still assume no concurrent deletions of
+        the trimmed run.
         """
         if not res.ok:
             raise ValueError("apply_edit requires res.ok")
@@ -213,7 +218,11 @@ class Model:
             st.fold_eids -= dels
             for eid in dels:
                 st.flag_decisions.pop(eid, None)
-            return
+
+        for ent in res.additions:
+            minted = f"n{st.next_seq}"
+            st.next_seq += 1
+            st.primitives.append(replace(ent, eid=minted))
 
         for t in res.trims:
             # the trim eid is the promoted-run eid (ADR-025(b)); resolve

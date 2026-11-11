@@ -407,12 +407,30 @@ def test_manual_edit_span_shortens_member_past_one_crossing():
 
 
 def test_manual_edit_degenerate_candidate_at_moving_point_rejected():
-    """A target whose closest point IS the moving endpoint (zero move)
-    is not a candidate (guard against no-op trims)."""
+    """A target whose supporting-line foot IS the moving endpoint (zero
+    move) is not a candidate. The target segment must NOT contain that
+    endpoint — otherwise ADR-028 mid-edge stops close the span instead."""
     l1 = _seg("L1", 0, 0, 10, 0)
     wall = _seg("W", 0, 0, 0, 5)  # ends at (0,0): not a stray
-    # target passing exactly through L1's b end (10,0):
-    through = _seg("TH", 10, -5, 10, 5)
+    # Vertical supporting line through (10,0), but the finite segment
+    # stays above the free end so this is not a mid-edge T-junction.
+    through = _seg("TH", 10, 5, 10, 10)
     res = trim_to_closest([l1, wall, through], Pt(9.9, 0.05), "L1")
     # candidate (10,0) == moving point → skipped → NO_TARGET
     assert not res.ok and res.reason == REFUSAL_NO_TARGET
+
+
+def test_manual_edit_span_stops_at_mid_edge_t_junction():
+    """After an extend, a stub can T-junction mid-edge onto the cutter
+    (stub end lies on the cutter segment, not at a cutter endpoint).
+    Endpoint-only adjacency misses that stop; span must still close and
+    delete the stub (L4-main FA-extend → F9 case)."""
+    # Horizontal cutter; stub foot at x=2 is interior to [0,10].
+    cutter = _seg("FA", 0, 0, 10, 0)
+    stub = _seg("F9", 2, 0, 2, 5)
+    # Far-end attachment so the stub is not a stray (mirrors F8).
+    cap = _seg("F8", 2, 5, 3, 5)
+    res = trim_to_closest([cutter, stub, cap], Pt(2.0, 2.5), "F9")
+    assert res.ok and not res.trims
+    assert res.deletions == ["F9"]
+    assert SPAN_DELETE_WARNING in res.warnings

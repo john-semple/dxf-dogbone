@@ -41,10 +41,16 @@ def _assert_open(app, path: Path) -> None:
     loaded = load(path)
     assert app.workflow is not None
     assert app.workflow.model is app.model
+    assert app.tools_panel.model is app.model
     assert app.trim_panel.model is app.model
+    assert app.extend_panel.model is app.model
+    assert app.complete_panel.model is app.model
     assert app.fold_panel.model is app.model
     assert app.workflow.queue.model is app.model
+    assert app.tools_panel.stack is app.workflow.stack
     assert app.trim_panel.stack is app.workflow.stack
+    assert app.extend_panel.stack is app.workflow.stack
+    assert app.complete_panel.stack is app.workflow.stack
     assert app.fold_panel.stack is app.workflow.stack
     assert app.workflow.queue.stack is app.workflow.stack
     assert _eids(app.workflow.model.state) == _eids(loaded.model_state)

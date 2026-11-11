@@ -212,11 +212,13 @@ class FoldPanel(ttk.Frame):
     (mode isolation, brief §1)."""
 
     def __init__(self, master, viewer, model, on_status=None,
-                 patterns: tuple[str, ...] = DEFAULT_FOLD_PATTERNS):
+                 patterns: tuple[str, ...] = DEFAULT_FOLD_PATTERNS,
+                 on_enter=None):
         super().__init__(master, style="TFrame")
         self.viewer = viewer
         self.model = model  # may be None at construction; set via on_load
         self._on_status = on_status
+        self._on_enter = on_enter  # App exits sibling modes first (ADR-033)
         self._patterns = list(patterns)
         self.fsm = FoldFSM(ports=self)
         self.stack = None  # SnapshotStack, set when the workflow is built
@@ -321,6 +323,8 @@ class FoldPanel(ttk.Frame):
         if self.model is None:
             return
         if self.fsm.mode == FoldMode.OFF:
+            if self._on_enter is not None:
+                self._on_enter()
             self.fsm.set_primitives(self.model.state.primitives)
             self.fsm.enter()
             self.bind_canvas()
@@ -328,6 +332,12 @@ class FoldPanel(ttk.Frame):
             self.fsm.exit()
             self.unbind_canvas()
         self._refresh_badge()
+
+    def force_exit(self) -> None:
+        if self.fsm.mode == FoldMode.ON:
+            self.fsm.exit()
+            self.unbind_canvas()
+            self._refresh_badge()
 
     def _refresh_badge(self) -> None:
         self.badge_var.set(self.fsm.badge_text)

@@ -181,12 +181,15 @@ class TrimPanel(ttk.Frame):
     floating Confirm pill near the run."""
 
     def __init__(self, master, viewer: Viewer, model: Model | None,
-                 stack: SnapshotStack | None = None, on_status=None):
+                 stack: SnapshotStack | None = None, on_status=None,
+                 on_enter=None, *, bare: bool = False, on_mode_change=None):
         super().__init__(master, style="TFrame")
         self.viewer = viewer
         self.model = model  # may be None at construction; App sets it
         self.stack = stack
         self._on_status = on_status
+        self._on_enter = on_enter  # App exits sibling modes first (ADR-033)
+        self._on_mode_change = on_mode_change
         self.fsm = TrimFSM(ports=self)
         self._bound = False
         self._saved_bindings: dict[str, str] = {}
@@ -194,14 +197,20 @@ class TrimPanel(ttk.Frame):
         self._pill: tk.Canvas | None = None
         self._done_btn: RoundedButton | None = None
 
-        self.section = CollapsibleSection(self, msg.SECTION_TRIM)
-        self.section.pack(fill=tk.X, pady=(0, 6))
-        self.mode_btn = ttk.Button(self.section.body, text=msg.TRIM_MODE_TOGGLE_ON,
+        # bare=True: embedded under ToolsPanel (no own collapsible header)
+        if bare:
+            self.section = None
+            body = self
+        else:
+            self.section = CollapsibleSection(self, msg.SECTION_TRIM)
+            self.section.pack(fill=tk.X, pady=(0, 6))
+            body = self.section.body
+        self.mode_btn = ttk.Button(body, text=msg.TRIM_MODE_TOGGLE_ON,
                                    style="TrimMode.TButton",
                                    command=self.toggle_mode)
         self.mode_btn.pack(fill=tk.X)
         self.hint = tk.Label(
-            self.section.body, text=msg.TRIM_HINT,
+            body, text=msg.TRIM_HINT,
             bg=THEME["bg"], fg=THEME["fg_muted"],
             font=theme_font(9), wraplength=248, justify="left", anchor="w",
         )
@@ -228,11 +237,13 @@ class TrimPanel(ttk.Frame):
         if self.stack is not None:
             self.stack.push()  # one push per Confirm (ADR-001/ADR-025(c))
         self.model.apply_edit(res)
-        self.viewer.set_model(self.model.state)
+        self.viewer.set_model(self.model.state, refit=False)
 
     # --------------------------------------------------------- mode toggle
     def toggle_mode(self) -> None:
         if self.fsm.mode == TrimMode.OFF:
+            if self._on_enter is not None:
+                self._on_enter()
             self.fsm.enter()
             self.bind_canvas()
         else:
@@ -241,12 +252,24 @@ class TrimPanel(ttk.Frame):
         self._refresh_button()
         self._emit_status()
         self._clear_overlays()
+        if self._on_mode_change is not None:
+            self._on_mode_change()
+
+    def force_exit(self) -> None:
+        if self.fsm.mode == TrimMode.ON:
+            self.fsm.exit()
+            self.unbind_canvas()
+            self._refresh_button()
+            self._clear_overlays()
+            if self._on_mode_change is not None:
+                self._on_mode_change()
 
     def _refresh_button(self) -> None:
         on = self.fsm.mode == TrimMode.ON
         self.mode_btn.config(
             text=(msg.TRIM_MODE_TOGGLE_OFF if on else msg.TRIM_MODE_TOGGLE_ON))
-        self.section.set_summary(msg.SECTION_MODE_ON if on else "")
+        if self.section is not None:
+            self.section.set_summary(msg.SECTION_MODE_ON if on else "")
 
     def _emit_status(self) -> None:
         if self._on_status is not None:

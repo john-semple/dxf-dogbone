@@ -1,16 +1,16 @@
-"""Manual trim-to-closest — CONTRACTS §2 ``trim_to_closest`` (ADR-025).
+"""Manual edits — CONTRACTS §2 ``trim_to_closest`` / ``extend_to_target`` /
+``complete_circle`` / ``bridge_collinear`` / ``fillet_two_lines``
+(ADR-025, ADR-028, ADR-033, ADR-034, ADR-035, ADR-036).
 
 Headless pure engine (ADR-006): imports geometry ONLY — never tkinter,
-never ezdxf. The UI picks the line (promoted_edge_at), converts screen to
-world, and calls in; the engine resolves the run, finds the moving
-endpoint's closest supporting-geometry intersection, and proposes one
-Trim (extend-when-short, trim-when-past) — or, for a run with zero
-EXTERNAL attachments, deletion of the whole run (the stray rule: "if
-the line is connected to nothing the whole thing should be deleted").
+never ezdxf. The UI picks entities, converts screen to world, and calls
+in; the engine proposes an ``EditResult`` (trim / delete / insert).
 
-Pinned refusal strings (ADR-025(a); toast carries them verbatim):
+Pinned refusal strings (toast carries them verbatim):
   "UNKNOWN_EDGE: <eid> is not resolvable in primitives"
   "NO_TARGET: no supporting-geometry intersection found"
+  ADR-033/034/035/036 complete_circle / bridge / extend / fillet —
+  see constants below.
 
 Semantics locked by the user's spec answers (2026-10-07):
   * moving endpoint = run-extent endpoint nearest the click;
@@ -47,11 +47,36 @@ from geometry.tolerances import EPS_COINCIDE, EPS_CONSTRUCTION
 
 REFUSAL_UNKNOWN = "UNKNOWN_EDGE: {eid} is not resolvable in primitives"
 REFUSAL_NO_TARGET = "NO_TARGET: no supporting-geometry intersection found"
+REFUSAL_UNKNOWN_ARC = "UNKNOWN_ARC: {eid} is not an ARC in primitives"
+REFUSAL_DOGBONE_ARC = "DOGBONE_ARC: {eid} is a placed dogbone relief (cannot complete)"
+REFUSAL_DEGENERATE_ARC = "DEGENERATE_ARC: {eid} has non-positive radius"
+REFUSAL_BRIDGE_SAME_RUN = "SAME_RUN: both picks resolve to the same collinear run"
+REFUSAL_BRIDGE_NOT_COLLINEAR = "NOT_COLLINEAR: the two runs are not on the same supporting line"
+REFUSAL_BRIDGE_OVERLAP = "OVERLAP: the two runs overlap or abut on the supporting line"
+REFUSAL_BRIDGE_NO_GAP = "NO_GAP: facing ends already meet within eps"
+# ADR-034 / ADR-035: extend ray finds no hit on the chosen target.
+REFUSAL_NO_EXTEND = (
+    "NO_TARGET: no intersection ahead with the selected geometry"
+)
+REFUSAL_BAD_TARGET = "BAD_TARGET: {eid} is not a LINE or ARC to extend to"
+REFUSAL_SELF_TARGET = "SELF_TARGET: cannot extend a line to itself"
+# ADR-036: line–line fillet (geometry only).
+REFUSAL_FILLET_SAME_EDGE = "SAME_EDGE: both picks reference the same edge"
+REFUSAL_FILLET_NOT_HOSTABLE = (
+    "NOT_HOSTABLE: edge too short for fillet radius"
+)
+REFUSAL_FILLET_DEGENERATE_HINT = (
+    "DEGENERATE_HINT: click too close to the corner apex"
+)
+PENDING_CIRCLE_EID = "pending-circle"
+PENDING_BRIDGE_EID = "pending-bridge"
+PENDING_FILLET_EID = "pending-fillet"
 # ADR-028: pinned on a both-sides span deletion so the UI does not reuse
 # the stray sentence. The foot path and the stray rule leave warnings empty.
 SPAN_DELETE_WARNING = (
     "SPAN_DELETE: the collinear span up to the nearest intersection on each side"
 )
+_DOT_PARALLEL = 0.999
 
 
 def _refused(reason: str) -> EditResult:
@@ -142,6 +167,28 @@ def _span_delete(ent_eids: tuple[str, ...], kill: set[str]) -> EditResult:
     )
 
 
+def _end_on_entity(end: Pt, e: Entity, eps_coincide: float,
+                   eps_construction: float) -> bool:
+    """True when ``end`` lies on ``e``'s drawable geometry (not merely at
+    an attachment endpoint). Covers mid-edge / mid-arc T-junctions that
+    adjacency (endpoint-keyed) cannot see."""
+    if isinstance(e, Seg):
+        return _on_segment(e.a, e.b, end, eps_coincide)
+    if isinstance(e, Circ):
+        return abs(go.dist(end, e.center) - e.r) <= eps_coincide
+    if isinstance(e, Arc):
+        if abs(go.dist(end, e.center) - e.r) > eps_coincide:
+            return False
+        return go.span_contains(
+            e.start_deg, e.end_deg,
+            go.pt_angle_deg(e.center, end),
+            eps_construction,
+        )
+    if isinstance(e, (PointEnt, TextEnt)):
+        return go.dist(end, e.p) <= eps_coincide
+    return False
+
+
 def _span_between_intersections(
     primitives: list[Entity],
     p_world: Pt,
@@ -153,10 +200,12 @@ def _span_between_intersections(
     """ADR-028. The collinear piece is the chain run. Walk both ways from
     the click and stop at the first intersection on each side.
 
-    An intersection is an external attachment at a piece endpoint, or a
-    finite crossing through the piece interior. Collinear neighbors joined
-    only by an endpoint gap stay in the piece. Returns None when either
-    side is open — that click stays on the ADR-025 perpendicular-foot path.
+    An intersection is an external attachment at a piece endpoint, a piece
+    endpoint that lands mid-edge / mid-arc on other geometry (T-junction
+    after an extend), or a finite crossing through the piece interior.
+    Collinear neighbors joined only by an endpoint gap stay in the piece.
+    Returns None when either side is open — that click stays on the
+    ADR-025 perpendicular-foot path.
     """
     rx = run.b.x - run.a.x
     ry = run.b.y - run.a.y
@@ -183,10 +232,16 @@ def _span_between_intersections(
             for e in primitives:
                 if e.eid in piece:
                     continue
+                hit_end = False
                 for ax, ay in attachment_points(e):
                     if math.hypot(end.x - ax, end.y - ay) <= eps_coincide:
-                        _record_stop(stops, proj(end), eps_coincide)
+                        hit_end = True
                         break
+                if not hit_end and not _end_on_entity(
+                        end, e, eps_coincide, eps_construction):
+                    continue
+                _record_stop(stops, proj(end), eps_coincide)
+                break
 
     for e in primitives:
         if e.eid in piece:
@@ -429,4 +484,441 @@ def trim_to_closest(
         reason=None,
         deletions=[],
         trims=[Trim(eid=run.eid, old=(old_a, old_b), new=(new_a, new_b))],
+    )
+
+
+# ---------------------------------------------------------------------------
+# ADR-034 / ADR-035 — extend subject end to a user-picked LINE/ARC target
+# ---------------------------------------------------------------------------
+
+
+def extend_to_target(
+    primitives: list[Entity],
+    p_world: Pt,
+    subject_eid: str,
+    target_eid: str,
+    eps_construction: float = EPS_CONSTRUCTION,
+    eps_coincide: float = EPS_COINCIDE,
+) -> EditResult:
+    """Grow the clicked subject end along its run until it meets ``target_eid``.
+
+    ``p_world`` picks which run end moves (nearest extent endpoint).
+    ``target_eid`` is a LINE (plain or promoted) or ARC. Intersection uses
+    the target's supporting line (LINE) or span-filtered circle (ARC).
+    Only hits strictly beyond the moving end count. No hit →
+    ``REFUSAL_NO_EXTEND``.
+    """
+    resolved = _resolve_run(primitives, subject_eid, eps_coincide)
+    if resolved is None:
+        return _refused(REFUSAL_UNKNOWN.format(eid=subject_eid))
+    run, ent_eids = resolved
+    own = set(ent_eids) | _member_ids(run)
+    own.add(run.eid)
+
+    if target_eid in own or target_eid == run.eid:
+        return _refused(REFUSAL_SELF_TARGET)
+
+    target = next((e for e in primitives if e.eid == target_eid), None)
+    # Promoted target: resolve to the run Seg for supporting-line math.
+    if target is None and target_eid.startswith("promoted-"):
+        tr = _resolve_run(primitives, target_eid, eps_coincide)
+        if tr is not None:
+            target = tr[0]
+    if target is None:
+        return _refused(REFUSAL_BAD_TARGET.format(eid=target_eid))
+    if not isinstance(target, (Seg, Arc)):
+        return _refused(REFUSAL_BAD_TARGET.format(eid=target_eid))
+    if isinstance(target, Seg):
+        t_members = set(target.members) if target.members else {target.eid}
+        if t_members & own:
+            return _refused(REFUSAL_SELF_TARGET)
+
+    d_a = go.dist(p_world, run.a)
+    d_b = go.dist(p_world, run.b)
+    moving_end = "a" if d_a <= d_b else "b"
+    moving_pt = run.a if moving_end == "a" else run.b
+    other_pt = run.b if moving_end == "a" else run.a
+
+    ex = moving_pt.x - other_pt.x
+    ey = moving_pt.y - other_pt.y
+    elen = math.hypot(ex, ey)
+    if elen <= eps_construction:
+        return _refused(REFUSAL_NO_EXTEND)
+    ux, uy = ex / elen, ey / elen
+
+    def _ahead(cand: Pt) -> float | None:
+        dx = cand.x - moving_pt.x
+        dy = cand.y - moving_pt.y
+        along = dx * ux + dy * uy
+        if along <= eps_coincide:
+            return None
+        lateral = abs(dx * uy - dy * ux)
+        if lateral > eps_coincide:
+            return None
+        return along
+
+    best: tuple[float, Pt] | None = None
+
+    def _consider(cand: Pt) -> None:
+        nonlocal best
+        along = _ahead(cand)
+        if along is None:
+            return
+        if best is None or along < best[0]:
+            best = (along, cand)
+
+    line_a, line_b = run.a, run.b
+    if isinstance(target, Seg):
+        hit = go.line_intersection(
+            line_a, line_b, target.a, target.b, eps_construction)
+        if hit is not None:
+            _consider(hit)
+    else:
+        assert isinstance(target, Arc)
+        for p in go.line_circle_intersections(
+                line_a, line_b, target.center, target.r):
+            if go.span_contains(
+                    target.start_deg, target.end_deg,
+                    go.pt_angle_deg(target.center, p), eps_construction):
+                _consider(p)
+
+    if best is None:
+        return _refused(REFUSAL_NO_EXTEND)
+
+    new_pt = best[1]
+    old_a, old_b = run.a, run.b
+    if moving_end == "a":
+        new_a, new_b = new_pt, old_b
+    else:
+        new_a, new_b = old_a, new_pt
+    return EditResult(
+        ok=True,
+        reason=None,
+        deletions=[],
+        trims=[Trim(eid=run.eid, old=(old_a, old_b), new=(new_a, new_b))],
+    )
+
+
+def extend_target_at(
+    primitives: list[Entity],
+    p_world: Pt,
+    eps_pick: float,
+) -> Seg | Arc | None:
+    """Nearest LINE or ARC within ``eps_pick`` (for the extend target pick)."""
+    best: Seg | Arc | None = None
+    best_d = 0.0
+    for e in primitives:
+        if isinstance(e, Seg):
+            d = go.point_seg_dist(p_world, e.a, e.b)
+        elif isinstance(e, Arc):
+            d = go.arc_min_center_dist(e, p_world)
+        else:
+            continue
+        if d > eps_pick:
+            continue
+        if best is None or d < best_d:
+            best = e
+            best_d = d
+    return best
+
+
+# ---------------------------------------------------------------------------
+# ADR-033 — complete circle / bridge collinear
+# ---------------------------------------------------------------------------
+
+
+def arc_at(
+    primitives: list[Entity],
+    p_world: Pt,
+    eps_pick: float,
+) -> Arc | None:
+    """Nearest ARC whose curve is within ``eps_pick`` of ``p_world``.
+
+    Distance = radial residual when the angle is spanned, else distance to
+    the nearer arc endpoint (same predicate as ``arc_min_center_dist``).
+    First-wins on exact ties. CIRCLE subjects are ignored (already complete).
+    """
+    best: Arc | None = None
+    best_d = 0.0
+    for e in primitives:
+        if not isinstance(e, Arc):
+            continue
+        d = go.arc_min_center_dist(e, p_world)
+        if d > eps_pick:
+            continue
+        if best is None or d < best_d:
+            best = e
+            best_d = d
+    return best
+
+
+def complete_circle(
+    primitives: list[Entity],
+    eid: str,
+    dogbone_arc_eids: frozenset[str] | set[str] = frozenset(),
+    eps_construction: float = EPS_CONSTRUCTION,
+) -> EditResult:
+    """Replace an ARC with a CIRCLE of the same center and radius (ADR-033).
+
+    Proposes ``deletions=[eid]`` + one ``Circ`` addition with placeholder
+    eid ``pending-circle`` (minted at ``apply_edit``). Refuses placed
+    dogbone relief arcs and non-positive radii.
+    """
+    arc = next(
+        (e for e in primitives if isinstance(e, Arc) and e.eid == eid),
+        None,
+    )
+    if arc is None:
+        return _refused(REFUSAL_UNKNOWN_ARC.format(eid=eid))
+    if eid in dogbone_arc_eids:
+        return _refused(REFUSAL_DOGBONE_ARC.format(eid=eid))
+    if arc.r <= eps_construction:
+        return _refused(REFUSAL_DEGENERATE_ARC.format(eid=eid))
+    return EditResult(
+        ok=True,
+        reason=None,
+        deletions=[eid],
+        trims=[],
+        additions=[Circ(eid=PENDING_CIRCLE_EID, center=arc.center, r=arc.r)],
+    )
+
+
+def bridge_collinear(
+    primitives: list[Entity],
+    eid_a: str,
+    eid_b: str,
+    eps_construction: float = EPS_CONSTRUCTION,
+    eps_coincide: float = EPS_COINCIDE,
+) -> EditResult:
+    """Insert a LINE bridging the facing gap between two collinear runs.
+
+    Both eids are promoted-run or plain member eids (``promoted_edge_at``).
+    Keeps the originals; proposes one ``Seg`` addition with placeholder
+    eid ``pending-bridge``. Refuses same-run, non-collinear, overlapping,
+    or already-touching pairs.
+    """
+    ra = _resolve_run(primitives, eid_a, eps_coincide)
+    if ra is None:
+        return _refused(REFUSAL_UNKNOWN.format(eid=eid_a))
+    rb = _resolve_run(primitives, eid_b, eps_coincide)
+    if rb is None:
+        return _refused(REFUSAL_UNKNOWN.format(eid=eid_b))
+    run_a, ents_a = ra
+    run_b, ents_b = rb
+    if set(ents_a) & set(ents_b) or run_a.eid == run_b.eid:
+        return _refused(REFUSAL_BRIDGE_SAME_RUN)
+
+    try:
+        ua = go.unit((run_a.b.x - run_a.a.x, run_a.b.y - run_a.a.y))
+        ub = go.unit((run_b.b.x - run_b.a.x, run_b.b.y - run_b.a.y))
+    except ValueError:
+        return _refused(REFUSAL_BRIDGE_NOT_COLLINEAR)
+    dot = abs(ua[0] * ub[0] + ua[1] * ub[1])
+    if dot < _DOT_PARALLEL:
+        return _refused(REFUSAL_BRIDGE_NOT_COLLINEAR)
+
+    ax, ay = run_a.a.x, run_a.a.y
+    dx, dy = ua
+
+    def proj(p: Pt) -> float:
+        return (p.x - ax) * dx + (p.y - ay) * dy
+
+    def lateral(p: Pt) -> float:
+        return (p.x - ax) * dy - (p.y - ay) * dx
+
+    for p in (run_b.a, run_b.b):
+        if abs(lateral(p)) > eps_coincide:
+            return _refused(REFUSAL_BRIDGE_NOT_COLLINEAR)
+
+    lo_a, hi_a = sorted((proj(run_a.a), proj(run_a.b)))
+    lo_b, hi_b = sorted((proj(run_b.a), proj(run_b.b)))
+    # Order intervals along the axis: first ends before second starts.
+    if hi_a < lo_b - eps_coincide:
+        gap_lo, gap_hi = hi_a, lo_b
+    elif hi_b < lo_a - eps_coincide:
+        gap_lo, gap_hi = hi_b, lo_a
+    elif abs(hi_a - lo_b) <= eps_coincide or abs(hi_b - lo_a) <= eps_coincide:
+        return _refused(REFUSAL_BRIDGE_NO_GAP)
+    else:
+        return _refused(REFUSAL_BRIDGE_OVERLAP)
+
+    if gap_hi - gap_lo <= eps_coincide:
+        return _refused(REFUSAL_BRIDGE_NO_GAP)
+    if gap_hi - gap_lo <= eps_construction:
+        return _refused(REFUSAL_BRIDGE_NO_GAP)
+
+    def at(t: float) -> Pt:
+        return Pt(ax + t * dx, ay + t * dy)
+
+    bridge = Seg(eid=PENDING_BRIDGE_EID, a=at(gap_lo), b=at(gap_hi))
+    return EditResult(
+        ok=True,
+        reason=None,
+        deletions=[],
+        trims=[],
+        additions=[bridge],
+    )
+
+
+# ---------------------------------------------------------------------------
+# ADR-036 — line–line fillet (geometry only)
+# ---------------------------------------------------------------------------
+
+
+def _project_on_line(p: Pt, a: Pt, b: Pt) -> Pt:
+    dx, dy = b.x - a.x, b.y - a.y
+    len2 = dx * dx + dy * dy
+    if len2 <= 0.0:
+        return Pt(a.x, a.y)
+    t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2
+    return Pt(a.x + t * dx, a.y + t * dy)
+
+
+def _dir_from_apex_toward_hint(
+    run: Seg, apex: Pt, hint: Pt, eps: float
+) -> tuple[float, float] | str:
+    """Unit dir apex→hint projection on the supporting line, or refusal."""
+    proj = _project_on_line(hint, run.a, run.b)
+    d = go.sub(proj, apex)
+    if math.hypot(d[0], d[1]) <= eps:
+        return REFUSAL_FILLET_DEGENERATE_HINT
+    return go.unit(d)
+
+
+def _on_run_extent(p: Pt, run: Seg, eps: float) -> bool:
+    return go.point_seg_dist(p, run.a, run.b) <= eps
+
+
+def fillet_two_lines(
+    primitives: list[Entity],
+    eid1: str,
+    eid2: str,
+    hint1: Pt,
+    hint2: Pt,
+    r: float,
+    *,
+    eps_construction: float = EPS_CONSTRUCTION,
+    eps_coincide: float = EPS_COINCIDE,
+) -> EditResult:
+    """ADR-036: fillet two straight edges — two trims + short Arc addition.
+
+    Each hint marks the kept portion of that edge; the fillet sits on the
+    apex side of both. Geometry only (no junk deletion). Does not register
+    a Dogbone.
+    """
+    from rules.engine import (
+        HALF_ANGLE_MAX_DEG,
+        HALF_ANGLE_MIN_DEG,
+        compute_apex,
+    )
+
+    if r < eps_coincide:
+        return _refused(
+            f"RADIUS: tool radius must exceed EPS_COINCIDE (got {r:.6f})"
+        )
+    if eid1 == eid2:
+        return _refused(REFUSAL_FILLET_SAME_EDGE)
+
+    resolved1 = _resolve_run(primitives, eid1, eps_coincide)
+    resolved2 = _resolve_run(primitives, eid2, eps_coincide)
+    if resolved1 is None:
+        return _refused(REFUSAL_UNKNOWN.format(eid=eid1))
+    if resolved2 is None:
+        return _refused(REFUSAL_UNKNOWN.format(eid=eid2))
+    run1, _ents1 = resolved1
+    run2, _ents2 = resolved2
+    if run1.eid == run2.eid:
+        return _refused(REFUSAL_FILLET_SAME_EDGE)
+
+    ap = compute_apex(run1, run2, eps_construction)
+    if not isinstance(ap, tuple):
+        return _refused(ap.reason)
+    apex, _half_band = ap
+
+    d1 = _dir_from_apex_toward_hint(run1, apex, hint1, eps_coincide)
+    if isinstance(d1, str):
+        return _refused(d1)
+    d2 = _dir_from_apex_toward_hint(run2, apex, hint2, eps_coincide)
+    if isinstance(d2, str):
+        return _refused(d2)
+
+    theta = go.angle_between_unit_dirs(d1, d2)
+    alpha_deg = theta / 2.0
+    if (alpha_deg < HALF_ANGLE_MIN_DEG - 1e-9
+            or alpha_deg > HALF_ANGLE_MAX_DEG + 1e-9):
+        return _refused(
+            f"SHALLOW: corner half-angle {alpha_deg:.3f} deg outside "
+            f"[{HALF_ANGLE_MIN_DEG:.3f}, {HALF_ANGLE_MAX_DEG:.3f}] "
+            f"(near-collinear edges)"
+        )
+
+    u_hat = go.bisector_unit(d1, d2, +1)
+    if u_hat is None:
+        return _refused(
+            "PARALLEL: edges are parallel or collinear "
+            "(no supporting-line intersection)"
+        )
+
+    alpha = math.radians(alpha_deg)
+    sin_a = math.sin(alpha)
+    tan_a = math.tan(alpha)
+    if sin_a <= 1e-15 or abs(tan_a) <= 1e-15:
+        return _refused(
+            "PARALLEL: edges are parallel or collinear "
+            "(no supporting-line intersection)"
+        )
+
+    dist_c = r / sin_a
+    dist_t = r / tan_a
+    center = Pt(apex.x + dist_c * u_hat[0], apex.y + dist_c * u_hat[1])
+    t1 = Pt(apex.x + dist_t * d1[0], apex.y + dist_t * d1[1])
+    t2 = Pt(apex.x + dist_t * d2[0], apex.y + dist_t * d2[1])
+
+    if not (_on_run_extent(t1, run1, eps_coincide)
+            and _on_run_extent(t2, run2, eps_coincide)):
+        return _refused(REFUSAL_FILLET_NOT_HOSTABLE)
+
+    # Short fillet arc between tangents (span = 180° − 2α). The apex shares
+    # that angular sector but lies *outside* the circle (|c−apex| = R/sin α >
+    # R), so do not use span_contains(apex) the way dogbones do.
+    a1 = go.pt_angle_deg(center, t1)
+    a2 = go.pt_angle_deg(center, t2)
+    expected_span = 180.0 - 2.0 * alpha_deg
+    if abs(go.span_len(a1, a2) - expected_span) <= 1e-3:
+        start_deg, end_deg = a1, a2
+    elif abs(go.span_len(a2, a1) - expected_span) <= 1e-3:
+        start_deg, end_deg = a2, a1
+    else:
+        return _refused(
+            "TANGENT: fillet arc span mismatch (degenerate construction)"
+        )
+    # Tangency identity: endpoints at distance R from center.
+    if (abs(go.dist(center, t1) - r) > 1e-6
+            or abs(go.dist(center, t2) - r) > 1e-6):
+        return _refused(
+            "TANGENT: fillet endpoints not on circle (degenerate construction)"
+        )
+
+    arc = Arc(
+        eid=PENDING_FILLET_EID,
+        center=center,
+        r=r,
+        start_deg=start_deg,
+        end_deg=end_deg,
+    )
+
+    def _trim_for(run: Seg, tangent: Pt) -> Trim:
+        # Apex-side end moves to the tangent; far end stays.
+        if go.dist(run.a, apex) <= go.dist(run.b, apex):
+            new_a, new_b = tangent, run.b
+        else:
+            new_a, new_b = run.a, tangent
+        return Trim(eid=run.eid, old=(run.a, run.b), new=(new_a, new_b))
+
+    return EditResult(
+        ok=True,
+        reason=None,
+        deletions=[],
+        trims=[_trim_for(run1, t1), _trim_for(run2, t2)],
+        additions=[arc],
     )

@@ -64,10 +64,11 @@ BTN_UNDO = "Undo"
 BTN_REDO = "Redo"
 BTN_REVERT = "Revert to Original"
 # Left-rail section titles (collapsible). Order in the shell is
-# Dogbone, Folds, Trim. Undo/Redo/Revert are pinned above them.
+# Dogbone, Folds, Tools (button column). Undo/Redo/Revert are pinned above.
 SECTION_DOGBONE = "Dogbone"
 SECTION_FOLDS = "Folds"
 SECTION_TRIM = "Trim"
+SECTION_TOOLS = "Tools"
 SECTION_MODE_ON = "on"
 PANEL_TITLE = SECTION_DOGBONE
 LABEL_DIAMETER = "Tool diameter:"
@@ -151,6 +152,56 @@ TRIM_PREVIEW_SPAN_DELETE = (
 )
 TRIM_SPAN_DELETE_APPLIED = "Collinear span deleted."
 TRIM_PILL_CONFIRM = "Confirm trim"
+
+# -- complete circle (ADR-033) -----------------------------------------------
+COMPLETE_MODE_ENTER = ("Complete-circle mode: click an ARC to turn it into a "
+                       "full CIRCLE. Esc exits.")
+COMPLETE_MODE_EXIT = "Exited complete-circle mode."
+COMPLETE_MODE_TOGGLE_ON = "Complete Circle"
+COMPLETE_MODE_TOGGLE_OFF = "Done"
+COMPLETE_HINT = "Click an arc, then Confirm. Dogbone reliefs are refused."
+COMPLETE_PICK_STATUS = "Click an arc to complete into a circle."
+COMPLETE_TOAST_REFUSED = "Complete refused: {reason}"
+COMPLETE_PREVIEW_STATUS = "Review the circle preview, then Confirm or Esc."
+COMPLETE_TOAST_APPLIED = "Circle completed."
+COMPLETE_PILL_CONFIRM = "Confirm circle"
+
+# -- extend line (ADR-035: subject end, then target LINE/ARC) ---------------
+EXTEND_MODE_ENTER = ("Extend mode: click near a LINE end, then click the "
+                     "LINE or ARC to meet. Esc exits.")
+EXTEND_MODE_EXIT = "Exited extend mode."
+EXTEND_MODE_TOGGLE_ON = "Extend Line"
+EXTEND_MODE_TOGGLE_OFF = "Done"
+EXTEND_HINT = (
+    "Click the line end to grow, then the line or arc it should reach. "
+    "Ctrl+Z undoes."
+)
+EXTEND_PICK_STATUS = "Click near the line end you want to extend."
+EXTEND_PICK_TARGET = "Click the LINE or ARC to extend to."
+EXTEND_TOAST_REFUSED = "Extend refused: {reason}"
+EXTEND_PREVIEW_STATUS = "Review the extend preview, then Confirm or Esc."
+EXTEND_TOAST_APPLIED = "Line extended."
+EXTEND_PILL_CONFIRM = "Confirm extend"
+
+# -- connect lines (ADR-033; engine kept, UI superseded by Extend) -----------
+CONNECT_MODE_TOGGLE_ON = "Connect Lines"  # retained for older tests/logs
+
+# -- radius / line–line fillet (ADR-036) ------------------------------------
+RADIUS_MODE_ENTER = ("Radius mode: click two LINEs near the corner to fillet. "
+                     "Uses the Dogbone tool diameter. Esc exits.")
+RADIUS_MODE_EXIT = "Exited radius mode."
+RADIUS_MODE_TOGGLE_ON = "Radius"
+RADIUS_MODE_TOGGLE_OFF = "Done"
+RADIUS_HINT = (
+    "Click two lines near the corner, then Confirm. "
+    "Radius = tool diameter ÷ 2. Ctrl+Z undoes."
+)
+RADIUS_PICK_STATUS = "Click the first line near the corner to fillet."
+RADIUS_PICK_SECOND = "Click the second line near the same corner."
+RADIUS_TOAST_REFUSED = "Radius refused: {reason}"
+RADIUS_PREVIEW_STATUS = "Review the fillet preview, then Confirm or Esc."
+RADIUS_TOAST_APPLIED = "Fillet applied."
+RADIUS_PILL_CONFIRM = "Confirm radius"
 
 # -- export dialog (M6 + M6.5 watermark checkbox) ----------------------------
 EXPORT_MENU = "Export DXF..."

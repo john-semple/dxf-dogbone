@@ -515,3 +515,59 @@ If every member of that span lies wholly inside it, the result is a deletion of 
 **Alternatives:** General fillet/chamfer beside Trim (rejected: wrong scope). Throat at Ø×1.15 with enlarged end arc (rejected: user undid the 1.15 wall spacing). One-sided T-bone when only one edge is long enough (rejected: keep symmetric fallback to classic). Decline-widen toggle on confirm (rejected: Confirm accepts the proposed capsule; Esc cancels the corner).
 
 **Consequence:** Binding brief `documentation/briefs/ENTRY-WIDEN.md`; ISSUES.md M-ENTRY + ISSUE-025. Implementing session 2026-10-27 amended CONTRACTS §1 `Dogbone.throat` / `Rebuild.new` semantics and §2 `place_corner` (plan → capsule truth-table → widen rebuild); pinned strings `ENTRY_WIDENED` / `ENTRY_WIDEN_HOST` / `THROAT_OVERLAP`. Capsule predicate: disk ∪ throat rectangle `u ∈ [R, R cot α]`, `|v| ≤ R` in apex/bisector frame (session log). Undercut-arc side corrected after GUI (brief + this ADR amended). Out of scope: general chamfer, ISSUE-020 arc-subject trim, throat wider than Ø, factor UI.
+
+## ADR-033 — 2026-10-31 — Manual connect-lines + complete-circle (amends ADR-025)
+
+**Decision:** Extend the manual-edit carrier so tools can insert geometry, not only delete or trim endpoints.
+
+(a) `EditResult.additions: list[Entity]` — engine proposes new `Seg` / `Circ` with placeholder eids (`pending-bridge` / `pending-circle`). `Model.apply_edit` mints `n<seq>` for each addition and appends; additions never join `fold_eids`. Deletions still scrub primitives + fold_eids + flag_decisions; deletions run before additions so arc→circle is one result.
+
+(b) `complete_circle(primitives, eid, dogbone_arc_eids=…) -> EditResult` — subject is an ARC; result deletes that eid and adds a `Circ` with the same center and radius. Placed dogbone relief arcs (eids in `dogbone_arc_eids`) are refused. UI: one-pick + Confirm, Trim-rail sibling mode.
+
+(c) `bridge_collinear(primitives, eid_a, eid_b, …) -> EditResult` — two promoted LINE runs on the same supporting line with a positive facing gap; inserts one bridging `Seg` and keeps the originals. Same-run, non-collinear, overlap, and already-touching pairs refuse. UI: two-pick + Confirm.
+
+(d) Mode isolation: at most one of fold / trim / connect / complete is ON (same canvas binding REPLACEMENT pattern as ADR-025).
+
+**Why:** SolidWorks flat patterns leave collinear gaps and open arcs that operators want to close without leaving the tool; the trim path already proved preview/confirm + snapshots.
+
+**Alternatives:** Merge two lines into one entity (rejected: fold/member identity churn); expand Arc angles in place instead of Circ (rejected: load/export already model full circles as CIRCLE); extend ISSUE-020 arc-trim (rejected: different mutation).
+
+**Consequence:** CONTRACTS §1 `EditResult` / `apply_edit` and §2 signatures for `arc_at` / `complete_circle` / `bridge_collinear`. Tests `test_rules_manual_edit_complete_bridge.py`, `test_model_apply_edit` additions, headless FSMs. ISSUE-020 remains open (arc-as-trim-subject).
+
+## ADR-034 — 2026-10-31 — Extend Line replaces Connect in the Tools dropdown
+
+**Decision:** The Tools dropdown entry formerly "Connect Lines" is **Extend Line**. `extend_to_closest(primitives, p_world, eid, …) -> EditResult` grows the clicked run-end along the supporting line to the nearest intersection with other LINE/ARC/CIRCLE/POINT supporting geometry. Candidates must lie strictly beyond the moving endpoint (away from the other end). The tool never shortens, never stray-deletes, and never removes a span. No hit → refuse with the pinned string `NO_TARGET: no intersection ahead — line would extend forever` (toast + stay in pick). UI: one-pick + Confirm (same shape as trim). `bridge_collinear` remains in the engine for tests/API but is not exposed in the Tools dropdown.
+
+**Why:** Operators more often need a free end grown to a hit than a collinear bridge; trim already covers shorten/snap, and a dedicated extend ray avoids accidental trims.
+
+**Alternatives:** Keep Connect alongside Extend (rejected: Tools clutter); make trim extend-only via a flag (rejected: trim's foot/span/stray paths must stay); invent a max-length cap (rejected: user asked for warn-and-stop on infinite).
+
+**Consequence:** CONTRACTS §2 gains `extend_to_closest`. Tools UI order (later a button column, not a dropdown): Trim / Extend / Complete. Tests for extend happy-path + no-hit refuse + FSM.
+
+## ADR-035 — 2026-10-31 — Extend requires an explicit target pick (amends ADR-034)
+
+**Decision:** Extend is a two-pick tool. (1) Click near the LINE end to grow. (2) Click the LINE or ARC it should meet. `extend_to_target(primitives, p_world, subject_eid, target_eid, …)` intersects the subject supporting line with that target only (LINE → supporting line; ARC → span-filtered circle). Hits must lie strictly beyond the moving end. No intersection on that target → pinned `NO_TARGET: no intersection ahead with the selected geometry`. CIRCLE / POINT / self / members of the subject run refuse. Auto-closest `extend_to_closest` is removed from the UI path.
+
+**Why:** Auto-closest picked the wrong boundary in real drawings; the operator knows which edge to meet.
+
+**Alternatives:** Keep auto-closest with a max-distance cap (rejected: still ambiguous); allow CIRCLE targets (deferred: user asked line or arc).
+
+**Consequence:** CONTRACTS §2 replaces `extend_to_closest` with `extend_to_target` + `extend_target_at`. ExtendFSM is two-pick. Tests updated. Tools chrome is a vertical button column in `ui/tools_panel.py` (not a Combobox).
+
+## ADR-036 — 2026-10-31 — Line–line Radius tool (geometry only)
+
+**Decision:** Add a **Radius** tool under the Tools button column that fillets two straight LINEs.
+
+(a) `fillet_two_lines(primitives, eid1, eid2, hint1, hint2, r) -> EditResult` — resolve promoted runs; apex + half-angle band; each hint marks the kept side of its edge; center `apex + (R/sin α)·û`; tangents at `R/tan α` along each edge; refuse `NOT_HOSTABLE` if either tangent is off the run extent; short ARC between tangents that does **not** contain the apex (span `180°−2α`); two endpoint Trims + Arc in `additions`. No junk deletion, no flag cards, no `Dogbone` registration.
+
+(b) **R** = Dogbone panel tool diameter ÷ 2 (live via `get_radius_mm`). Invalid diameter → refuse.
+
+(c) UI: two-pick + Confirm (Connect-shaped FSM); Confirm applies immediately via `Model.apply_edit` (one snapshot). Not queued for Apply All.
+
+(d) Pinned refusals: `RADIUS` / `SAME_EDGE` / `UNKNOWN_EDGE` / `PARALLEL` / `SHALLOW` / `NOT_HOSTABLE` / `DEGENERATE_HINT` / `TANGENT` (degenerate arc).
+
+**Why:** Operators need a true fillet for some corners without dogbone clearance; Tools-rail apply path already supports multi-trim + additions (ADR-033).
+
+**Alternatives:** Dogbone-mode toggle (rejected: different geometry and queue UX); own R field (rejected: user chose reuse diameter); full junk truth table (deferred — brief out of scope).
+
+**Consequence:** Binding brief `documentation/briefs/LINE-RADIUS.md`. CONTRACTS §2 gains `fillet_two_lines`. Tools order: Trim / Extend / Complete / Radius.

@@ -154,15 +154,18 @@ FLAG_OPTIONS: Final = frozenset({"delete", "keep", "trim"})
 
 @dataclass
 class EditResult:
-    """ADR-025: manual-edit result (trim-to-closest / stray-delete).
+    """ADR-025 / ADR-033: manual-edit result (trim, bridge, complete-circle).
 
     ``ok=False`` carries the refusal verbatim in ``reason``; on stray-delete
     ``deletions`` lists the run's entity-level eids; a trim proposes at most
     one Trim whose ``eid`` is the promoted-run eid (Seg (Pt, Pt) semantics).
+    ADR-033: ``additions`` are new entities (bridge LINE / completed CIRCLE)
+    with placeholder eids; ``Model.apply_edit`` mints ``n<seq>`` at apply.
     """
 
     ok: bool
     reason: str | None
     deletions: list[str]
     trims: list[Trim]
+    additions: list[Entity] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)

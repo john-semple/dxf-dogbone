@@ -11,6 +11,8 @@ from __future__ import annotations
 import pytest
 
 from geometry.entities import (
+    Arc,
+    Circ,
     EditResult,
     PointEnt,
     Pt,
@@ -137,3 +139,31 @@ def test_model_apply_edit_point_and_text_untouched():
                     new=(Pt(0, 0), Pt(10, 0)))]))
     assert m.get("P1") == pt
     assert m.get("TX") == tx
+
+
+def test_model_apply_edit_additions_mint_eid():
+    """ADR-033: additions get n<seq>; placeholder eid discarded."""
+    a = Seg(eid="L1", a=Pt(0, 0), b=Pt(10, 0))
+    m = Model(_state(a, next_seq=7))
+    bridge = Seg(eid="pending-bridge", a=Pt(10, 0), b=Pt(20, 0))
+    m.apply_edit(EditResult(
+        ok=True, reason=None, deletions=[], trims=[],
+        additions=[bridge]))
+    assert m.get("pending-bridge") is None
+    got = m.get("n7")
+    assert got is not None and isinstance(got, Seg)
+    assert got.a == Pt(10, 0) and got.b == Pt(20, 0)
+    assert m.state.next_seq == 8
+    assert "n7" not in m.state.fold_eids
+
+
+def test_model_apply_edit_complete_circle_delete_and_add():
+    arc = Arc(eid="A1", center=Pt(0, 0), r=3.0, start_deg=0.0, end_deg=90.0)
+    m = Model(_state(arc, next_seq=1))
+    m.apply_edit(EditResult(
+        ok=True, reason=None, deletions=["A1"], trims=[],
+        additions=[Circ(eid="pending-circle", center=Pt(0, 0), r=3.0)]))
+    assert m.get("A1") is None
+    c = m.get("n1")
+    assert isinstance(c, Circ) and c.r == 3.0
+    assert m.state.next_seq == 2

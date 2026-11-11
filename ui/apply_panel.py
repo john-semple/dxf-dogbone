@@ -459,7 +459,9 @@ class ApplyAllWorkflowUI(WorkflowUI):
         if top_after is not None and top_after != top_before:
             self._batches.append((top_after, saved_q, saved_d))
         if applied:
-            self.viewer.set_model(self.model.state)
+            # User ruling 2026-11-04: batch apply keeps the user's view
+            # (queued ghosts already showed where the corners land).
+            self.viewer.set_model(self.model.state, refit=False)
         toast = msg.APPLY_ALL_TOAST.format(
             n=applied, s="" if applied == 1 else "s")
         if not applied and not skips:
@@ -589,7 +591,8 @@ class ApplyAllWorkflowUI(WorkflowUI):
             self.queue.queue = list(saved_q)
             self._unapplied_depths = list(saved_d)
             self._batch_redo.append(batch)
-        self.viewer.set_model(self.model.state)
+        # User ruling 2026-11-04: undo keeps the view (re-work the same spot)
+        self.viewer.set_model(self.model.state, refit=False)
         toast = msg.UNDO_APPLIED if batch is not None else msg.UNDO_TOAST
         self._restart_to_pick_edge1(toast)
         return True
@@ -607,7 +610,8 @@ class ApplyAllWorkflowUI(WorkflowUI):
             batch = self._batch_redo.pop()
             self._batches.append(batch)
             self._drop_restored_batch(batch[1])
-        self.viewer.set_model(self.model.state)
+        # User ruling 2026-11-04: redo keeps the view (undo did too)
+        self.viewer.set_model(self.model.state, refit=False)
         self._restart_to_pick_edge1(msg.REDO_TOAST)
         return True
 
@@ -620,6 +624,8 @@ class ApplyAllWorkflowUI(WorkflowUI):
         self.stack.revert()
         # The queue stays (decision 5). Its corners are no longer undo steps.
         self.clear_unapplied_undo()
+        # Revert is the one deliberate refit (user ruling 2026-11-04):
+        # back to the whole original part.
         self.viewer.set_model(self.model.state)
         self._restart_to_pick_edge1(msg.REVERT_TOAST)
         return True
@@ -642,9 +648,12 @@ class ApplyAllWorkflowUI(WorkflowUI):
     def confirm_click(self) -> CornerResult | None:
         """M3's confirm, plus: the enqueued corner updates the panel and
         the status line says QUEUED (not M3's 'applied' — the batch
-        driver owns application). User request 2026-10-07: after the
-        preview's close-up auto-zoom, confirming zooms back OUT to fit
-        the whole part (the close-up has served its review purpose)."""
+        driver owns application). User request 2026-11-04 (reverses the
+        2026-10-07 zoom-out): after the preview's close-up auto-zoom,
+        confirming returns to the view from BEFORE that close-up — the
+        same restore Esc performs — instead of zooming out to fit the
+        whole part."""
+        saved_view = self._view_before_zoom  # super() clears it on success
         res = super().confirm_click()
         if res is not None:
             self.fsm.start()  # M3 restarts to IDLE; M4 -> PICK_EDGE1
@@ -652,7 +661,9 @@ class ApplyAllWorkflowUI(WorkflowUI):
                 msg.ENQUEUED_TOAST.format(n=len(self.queue.queue))
                 + "  " + msg.STATUS_PICK_EDGE1
             )
-            self.viewer.fit()  # zoom out from the corner close-up
+            if saved_view is not None:
+                # back out of the corner close-up to the user's own view
+                self.viewer.transform = saved_view
             self.viewer.redraw()
             self._sync_view()
             self._notify_queue()

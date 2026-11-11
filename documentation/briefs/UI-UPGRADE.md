@@ -47,9 +47,9 @@ User request 2026-10-07 (session log of the M3 pass or this pass, whichever reco
 The palette, canvas, and status bar from this brief are unchanged. The shell gained a left rail the same day (session log `documentation/sessions/2026-10-08-UI-SECTIONS.md`, ISSUE-021). Current layout:
 
 - **Pinned strip** at the top of the rail, above the scroller. It does not collapse and does not scroll away. Undo and Redo are normal buttons, side by side. **Revert to Original** sits under them as `Quiet.TButton` (muted text, no filled chip), **left-aligned** with the other labels in the rail. It is not centered: the gap between Undo and Redo is where the eye lands, and centering a rare destructive command there would give it the weight of a third button.
-- **Collapsible sections** below a separator, in order: Dogbone, Folds, Trim. They are one column. A header click minimizes that section. A minimized header keeps a short summary (tool diameter and queued count, fold `n/m`, trim `on`).
-- The column scrolls only when it is taller than the rail, for example when the sections are expanded or the fold-layer list is long. Dogbone, Folds, and Trim move together. When they already fit, the wheel does nothing, and the column cannot be shifted down into blank space above Dogbone. While the pointer is over the rail and the column does overflow, the wheel scrolls the sections instead of zooming the drawing.
-- Under **Trim to Closest**, a muted line reads: "Click a line near the end you want to trim or extend. Ctrl+Z undoes." The string is `TRIM_HINT` in `ui/messages.py`.
+- **Collapsible sections** below a separator, in order: Dogbone, Folds, Tools. They are one column. A header click minimizes that section. A minimized header keeps a short summary (tool diameter and queued count, fold `n/m`, active tool name when a Tools mode is on).
+- The column scrolls only when it is taller than the rail, for example when the sections are expanded or the fold-layer list is long. Dogbone, Folds, and Tools move together. When they already fit, the wheel does nothing, and the column cannot be shifted down into blank space above Dogbone. While the pointer is over the rail and the column does overflow, the wheel scrolls the sections instead of zooming the drawing.
+- Under **Tools**, three full-width buttons stack top-to-bottom (Trim to Closest, Extend Line, Complete Circle); the active tool’s hint sits under that column (`ui/tools_panel.py`).
 
 ## Revision — 2026-10-08 (File bar)
 
@@ -71,4 +71,8 @@ Superseded 2026-10-10. For one day the sections were titled Step 1 — Designate
 ## Revision — 2026-10-10 (rail order restored)
 
 The numbered titles are gone. Order in the rail is Dogbone, Folds, Trim again. Titles are `Dogbone`, `Folds`, and `Trim`. The header title no longer wraps. Undo, Redo, and Revert stay on the pinned strip. Session log `documentation/sessions/2026-10-10-RAIL-ORDER.md`.
+
+## Revision — 2026-10-31 (Tools section)
+
+The separate Trim collapsible is gone. Rail order is **Dogbone, Folds, Tools**. Under **Tools** (`SECTION_TOOLS` in `ui/messages.py`, `ui/tools_panel.py`): three full-width buttons stacked top-to-bottom — **Trim to Closest**, **Extend Line**, **Complete Circle**. The active tool’s button shows **Done** (`Selected.TButton`); its hint line sits under the column. A minimized Tools header keeps a short summary (active tool name, or empty). Session logs `documentation/sessions/2026-10-31-ADR-033.md` through `…-ADR-035.md` and `…-TOOLS-COLUMN.md`.
 

@@ -112,11 +112,14 @@ class CornerResult:
                               # carrier (KEPT_CROSSER / KEPT_INTERSECTS / FLAG_DECISION ...)
 
 @dataclass
-class EditResult:            # ADR-025: manual-edit result (trim-to-closest / stray-delete)
+class EditResult:            # ADR-025 / ADR-033: trim / stray-delete / bridge / complete-circle
     ok: bool                  # False => reason carries the refusal verbatim
-    reason: str | None         # "NO_TARGET: ..." | "UNKNOWN_EDGE: ..." | None on ok
-    deletions: list[str]      # stray-delete: the run's ENTITY-level eids (members + composites)
+    reason: str | None         # pinned refusal strings | None on ok
+    deletions: list[str]      # stray-delete / arc-replaced: ENTITY-level eids
     trims: list[Trim]         # at most one; trims[0].eid = the promoted-run eid; Seg (Pt,Pt)
+    additions: list[Entity] = field(default_factory=list)
+                              # ADR-033: bridge Seg / completed Circ; placeholder eids;
+                              # Model.apply_edit mints n<seq> and appends
     warnings: list[str] = field(default_factory=list)
 ```
 
@@ -136,10 +139,11 @@ class Model:
     def restore(self, s: ModelState) -> None  # swap; ID↔entity mapping preserved
     def get(self, eid: str) -> Entity | None
     def apply_corner(self, res: CornerResult) -> None  # mutate per result
-    def apply_edit(self, res: EditResult) -> None      # ADR-025: manual edits (trim/stray-delete);
-                                                        # deletions scrubbed from primitives AND
-                                                        # fold_eids AND flag_decisions; trims are
-                                                        # Seg-only; every referenced eid must exist
+    def apply_edit(self, res: EditResult) -> None      # ADR-025/033: manual edits (trim/stray/
+                                                        # bridge/complete-circle); deletions scrub
+                                                        # primitives+fold_eids+flag_decisions;
+                                                        # additions mint n<seq> (never fold);
+                                                        # trims Seg-only; deletion eids must exist
 ```
 
 **Adjacency (ADR-012, loop-2 amendment):** the model maintains an endpoint-keyed adjacency map (each eid → set of member eids sharing an endpoint within EPS_COINCIDE), built at load, traveling inside snapshots. *(ADR-015(e): the map is a pure derived function `geometry/adjacency.py: build_adjacency(entities, eps_coincide)` of the snapshot's primitives — "maintained/traveling" is satisfied by derivation; no ModelState field is added.)* Cascade trigger: attachment endpoint in a rebuilt edge's removed portion AND no remaining attached neighbor after that portion is removed — **a surviving entity's contact at a vertex inside the removed portion does NOT count as a remaining attached neighbor; the cascade is evaluated transitively (truth-table deletions first, then iterate to fixed-point).** Both criteria required.
@@ -248,6 +252,46 @@ def trim_to_closest(primitives: list[Entity], p_world: Pt, eid: str,
                   # "UNKNOWN_EDGE: <eid> is not resolvable in primitives" /
                   # "NO_TARGET: no supporting-geometry intersection found". Pure engine:
                   # imports geometry only.
+
+def arc_at(primitives: list[Entity], p_world: Pt, eps_pick: float) -> Arc | None
+                  # ADR-033: nearest ARC within eps_pick (curve distance); first-wins ties.
+
+def complete_circle(primitives: list[Entity], eid: str,
+                    dogbone_arc_eids: frozenset[str] | set[str] = frozenset(),
+                    eps_construction: float = EPS_CONSTRUCTION) -> EditResult
+                  # ADR-033: Arc → Circ (same center/r). deletions=[eid] + Circ addition
+                  # (pending-circle). Refusals: UNKNOWN_ARC / DOGBONE_ARC / DEGENERATE_ARC.
+
+def bridge_collinear(primitives: list[Entity], eid_a: str, eid_b: str,
+                     eps_construction: float = EPS_CONSTRUCTION,
+                     eps_coincide: float = EPS_COINCIDE) -> EditResult
+                  # ADR-033: insert Seg bridging facing gap of two collinear promoted runs.
+                  # Keeps originals. Refusals: UNKNOWN_EDGE / SAME_RUN / NOT_COLLINEAR /
+                  # OVERLAP / NO_GAP. (Engine retained; Tools UI superseded by extend.)
+
+def extend_target_at(primitives: list[Entity], p_world: Pt,
+                     eps_pick: float) -> Seg | Arc | None
+                  # ADR-035: nearest LINE or ARC within eps_pick (extend target pick).
+
+def extend_to_target(primitives: list[Entity], p_world: Pt,
+                     subject_eid: str, target_eid: str,
+                     eps_construction: float = EPS_CONSTRUCTION,
+                     eps_coincide: float = EPS_COINCIDE) -> EditResult
+                  # ADR-035: grow the clicked subject run-end along its supporting line
+                  # until it meets the user-picked LINE (supporting line) or ARC
+                  # (span-filtered circle). Never shortens. No hit on that target →
+                  # "NO_TARGET: no intersection ahead with the selected geometry".
+
+def fillet_two_lines(primitives: list[Entity], eid1: str, eid2: str,
+                     hint1: Pt, hint2: Pt, r: float,
+                     *,
+                     eps_construction: float = EPS_CONSTRUCTION,
+                     eps_coincide: float = EPS_COINCIDE) -> EditResult
+                  # ADR-036: line–line fillet (geometry only). Hints mark kept sides;
+                  # short Arc + two trims (apex ends → tangents). additions=[Arc]
+                  # (pending-fillet). Not a Dogbone. Refusals: RADIUS / SAME_EDGE /
+                  # UNKNOWN_EDGE / PARALLEL / SHALLOW / NOT_HOSTABLE /
+                  # DEGENERATE_HINT / TANGENT.
 ```
 
 **Promotion/reconciliation rules (ADR-012):** every `Rebuild/Trim/Deletion` references member eids; `Model.apply_corner` replaces the member run with the rebuilt composite (registered under the promoted eid), migrates protected-set references from members to the composite, and asserts no member eid is referenced twice. Entities whose attachment endpoint lands on a rebuilt edge's removed portion (± EPS_COINCIDE) are deleted by the attachment-cascade rule and flagged (editable, sticky).

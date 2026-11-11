@@ -8,7 +8,6 @@ import pytest
 from ui.apply_panel import ToolPanel
 from ui.collapsible import CollapsibleSection, Sidebar
 from ui.fold_panel import FoldPanel
-from ui.trim_panel import TrimPanel
 import ui.messages as msg
 
 
@@ -51,23 +50,30 @@ def test_section_summary_sits_on_the_header():
 
 
 def test_panels_are_ordered_collapsible_sections():
-    """Dogbone, Folds, and Trim collapse. Undo/Redo stay in a separate
+    """Dogbone, Folds, and Tools collapse. Undo/Redo stay in a separate
     commands strip, so minimizing Dogbone does not hide Redo."""
+    from ui.tools_panel import ToolsPanel
+
     root = _root()
     try:
         tool = ToolPanel(root)
         fold = FoldPanel(root, None, None)
-        trim = TrimPanel(root, None, None)
+        from ui.canvas_view import Viewer
+        viewer = Viewer(root)
+        tools = ToolsPanel(root, viewer, None)
         tool.commands.pack(fill=tk.X)
         assert tool.dogbone.title == msg.SECTION_DOGBONE
         assert fold.section.title == msg.SECTION_FOLDS
         assert str(fold.mode_btn.cget("style")) == "FoldMode.TButton"
-        assert trim.section.title == msg.SECTION_TRIM
-        assert str(trim.mode_btn.cget("style")) == "TrimMode.TButton"
-        assert trim.hint.cget("text") == msg.TRIM_HINT
-        assert list(trim.section.body.pack_slaves())[:2] == [
-            trim.mode_btn, trim.hint,
-        ]
+        assert tools.section.title == msg.SECTION_TOOLS
+        assert set(tools._buttons) == {"trim", "extend", "complete", "radius"}
+        assert tools._buttons["trim"].cget("text") == msg.TRIM_MODE_TOGGLE_ON
+        assert tools._buttons["radius"].cget("text") == msg.RADIUS_MODE_TOGGLE_ON
+        assert tools.trim_panel.hint.cget("text") == msg.TRIM_HINT
+        assert tools.radius_panel.hint.cget("text") == msg.RADIUS_HINT
+        # Row buttons own Start/Done; per-panel mode buttons stay packed-away.
+        assert tools.trim_panel.mode_btn.winfo_manager() == ""
+        assert tools.radius_panel.mode_btn.winfo_manager() == ""
         assert str(tool.revert_btn.cget("style")) == "Quiet.TButton"
         assert "3.175" in tool.dogbone._summary.cget("text")
         tool.dogbone.toggle()
@@ -75,9 +81,9 @@ def test_panels_are_ordered_collapsible_sections():
         assert tool.commands.winfo_manager() == "pack"
         assert str(tool.redo_btn.cget("state")) == "disabled"
         fold.section.toggle()
-        trim.section.toggle()
+        tools.section.toggle()
         assert fold.section.expanded is False
-        assert trim.section.expanded is False
+        assert tools.section.expanded is False
     finally:
         root.destroy()
 
@@ -90,9 +96,9 @@ def test_app_rail_pins_commands_above_sections():
         app = App(root)
         slaves = list(app.sidebar.body.pack_slaves())
         assert slaves == [
-            app.panel.dogbone,
             app.fold_panel,
-            app.trim_panel,
+            app.panel.dogbone,
+            app.tools_panel,
         ]
         assert app.panel.commands.master is app.sidebar.pin
         assert app.panel.commands in app.sidebar.pin.pack_slaves()
@@ -134,7 +140,7 @@ def test_sidebar_wheel_stays_put_when_sections_fit():
 
 
 def test_column_stays_put_until_sections_pass_the_viewport():
-    """Dogbone, Folds, and Trim move as one column. The wheel leaves
+    """Dogbone, Folds, and Tools move as one column. The wheel leaves
     them alone when they fit, and it cannot open a gap above Dogbone."""
     from app import App
 
@@ -144,7 +150,7 @@ def test_column_stays_put_until_sections_pass_the_viewport():
         sections = (
             app.panel.dogbone,
             app.fold_panel.section,
-            app.trim_panel.section,
+            app.tools_panel.section,
         )
         for section in sections:
             if section.expanded:
