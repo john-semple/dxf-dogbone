@@ -22,7 +22,7 @@ FONT_SCALE = 1.1        # letter glyph size relative to the note text (H)
 
 
 def is_letters(callout: Callout) -> bool:
-    return callout.style == "letters"
+    return callout.style == "letters" or callout.kind == "region"
 
 
 def letter_seq(n: int) -> str:

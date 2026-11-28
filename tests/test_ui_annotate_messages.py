@@ -19,6 +19,7 @@ def test_annotate_messages_exist_and_are_ascii():
 def test_annotate_messages_format_placeholders_are_named():
     fields = {
         "ANNOT_ADD_ALL_DONE": {"n"},
+        "ANNOT_GAP_READOUT": {"gap"},
         "ANNOT_LETTERS_ALL_DONE": {"n"},
         "ANNOT_ORPHANS": {"n"},
         "ANNOT_SAVE_FAILED": {"reason"},

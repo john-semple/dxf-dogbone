@@ -71,7 +71,9 @@ def hit_test(
     for c in aset.callouts:
         box = note_box(c, text_h, width_fn)
         centre = Pt((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
-        if is_letters(c):
+        if c.kind == "region":
+            tips: list[Pt | None] = list(c.seeds)
+        elif is_letters(c):
             tips = [letter_spot(resolve_arrow(primitives, a), a, centre, text_h) for a in c.arrows]
         else:
             tips = [arrow_tip(resolve_arrow(primitives, a), a, centre) for a in c.arrows]
@@ -98,9 +100,20 @@ def hit_test(
         if box[0] <= p_world.x <= box[2] and box[1] <= p_world.y <= box[3]:
             return Hit("note", c.cid, None)
 
-    # 3. leaders: nearest within eps_world (later callout wins ties)
-    best_leader: tuple[float, str, int] | None = None
+    # 3. leaders (or unselected region letters): nearest within eps (later wins ties)
+    best_leader: tuple[float, str, int | None] | None = None
+    letter_r = hit_radius(text_h, eps_world)
     for c, box, tips in laid:
+        if c.kind == "region":
+            if c.cid == selected_cid:
+                continue
+            for tip in tips:
+                if tip is None:
+                    continue
+                d = math.hypot(p_world.x - tip.x, p_world.y - tip.y)
+                if d <= letter_r and (best_leader is None or d <= best_leader[0]):
+                    best_leader = (d, c.cid, None)
+            continue
         if is_letters(c):
             continue
         for i, tip in enumerate(tips):

@@ -25,6 +25,7 @@ from reportlab.pdfgen.canvas import Canvas
 from annotate.autotext import sanitize_winansi
 from annotate.letters import FONT_SCALE, callout_labels, is_letters, letter_position
 from annotate.model import AnnotationSet, Callout
+from annotate.regions import RegionFill, compute_region, region_label_point, region_union
 from annotate.resolve import (
     ResolvedTarget,
     anchor_point,
@@ -62,6 +63,7 @@ W_GEOM = 0.25  # paper mm
 W_LEADER = 0.35
 W_RING = 0.6
 W_RUN = 0.8
+REGION_FILL_ALPHA = 0.28
 POINT_CROSS_MM = 1.5
 MTEXT_CHAR_H = 2.5  # dxf_io/export.py::_build_doc char_height
 FONT = "Helvetica"
@@ -174,6 +176,7 @@ class _Item:
     tips: list[tuple[ResolvedTarget, Pt]]  # resolved arrows only
     label: str = ""  # key label: "#n" (arrow) or the letter / tag (ADR-040)
     letters: list[Pt] = field(default_factory=list)  # letters mode: label centres (resolved only)
+    region_fills: tuple[RegionFill, ...] = ()  # pocket region fills (ADR-041)
 
 
 def _bbox_union(box: list[float] | None, x0: float, y0: float, x1: float, y1: float) -> list[float]:
@@ -240,7 +243,7 @@ def export_pdf(
 
     # ---- callouts -> items (list order gives the ordinal tag) ----
     items: list[_Item] = []
-    n_empty = n_orphans = 0
+    n_empty = n_orphans = n_orphan_regions = 0
     labels = callout_labels(aset.callouts)  # over the FULL list (ordinals / letters keep list order)
     for idx, co in enumerate(aset.callouts):
         if not co.text.strip():
@@ -253,20 +256,35 @@ def export_pdf(
         centre = Pt((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
         tips: list[tuple[ResolvedTarget, Pt]] = []
         spots: list[Pt] = []
-        for a in co.arrows:
-            rt = resolve_arrow(prims, a)
-            if not rt.ok:
-                n_orphans += 1
-                continue
-            if is_letters(co):
-                spots.append(letter_position(rt, centre, h))
-            tips.append((rt, anchor_point(rt, a.anchor, centre)))  # letters: highlight only
+        reg_fills: tuple[RegionFill, ...] = ()
+        if co.kind == "region":
+            ok_seeds: list[Pt] = []
+            for s_pt in co.seeds:
+                rf = compute_region(prims, s_pt, aset.region_gap)
+                if not rf.ok:
+                    n_orphan_regions += 1
+                    continue
+                ok_seeds.append(s_pt)
+                spots.append(region_label_point(s_pt, rf))
+            if ok_seeds:
+                reg_fills = region_union(prims, ok_seeds, aset.region_gap)
+        else:
+            for a in co.arrows:
+                rt = resolve_arrow(prims, a)
+                if not rt.ok:
+                    n_orphans += 1
+                    continue
+                if is_letters(co):
+                    spots.append(letter_position(rt, centre, h))
+                tips.append((rt, anchor_point(rt, a.anchor, centre)))  # letters: highlight only
         items.append(
             _Item(idx + 1, shown, clean, box, PRINT_PALETTE[co.color_idx % len(PRINT_PALETTE)], tips,
-                  labels[idx], spots)
+                  labels[idx], spots, reg_fills)
         )
     if n_orphans:
         warnings.append(f"{n_orphans} orphan arrow(s) (target no longer in the drawing) omitted from the PDF")
+    if n_orphan_regions:
+        warnings.append(f"{n_orphan_regions} orphan region(s) (seed no longer inside a bounded area) omitted from the PDF")
     if n_empty:
         warnings.append(f"{n_empty} empty-text callout(s) omitted from the PDF")
 
@@ -328,6 +346,24 @@ def export_pdf(
     c.setLineCap(1)
     c.setLineJoin(1)
     folds = prepared.state.fold_eids
+
+    # Pocket region fills drawn BEFORE geometry strokes (ADR-041)
+    region_fills_any = False
+    for it in items:
+        if not it.region_fills:
+            continue
+        if not region_fills_any:
+            c.setFillAlpha(REGION_FILL_ALPHA)
+            region_fills_any = True
+        rr, gg, bb = it.color
+        c.setFillColorRGB(rr, gg, bb)
+        for rf in it.region_fills:
+            if not rf.ok:
+                continue
+            for rx0, ry0, rx1, ry1 in rf.rects:
+                c.rect(rx0, ry0, rx1 - rx0, ry1 - ry0, stroke=0, fill=1)
+    if region_fills_any:
+        c.setFillAlpha(1.0)
 
     c.setStrokeColorRGB(0, 0, 0)
     c.setFillColorRGB(0, 0, 0)

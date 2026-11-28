@@ -187,6 +187,7 @@ def test_toolbar_layout_has_all_buttons_and_symbols(app, tmp_path):
     t = tb(app)
     assert {k: b.cget("text") for k, b in t.buttons.items()} == {
         "add_note": msg.ANNOT_TB_ADD_NOTE, "add_arrow": msg.ANNOT_TB_ADD_ARROW,
+        "pocket": msg.ANNOT_TB_POCKET,
         "add_all": msg.ANNOT_TB_ADD_ALL, "reset": msg.ANNOT_TB_RESET,
         "delete": msg.ANNOT_TB_DELETE, "undo": msg.ANNOT_TB_UNDO,
         "redo": msg.ANNOT_TB_REDO}
@@ -204,16 +205,16 @@ def test_toolbar_buttons_call_only_fsm_methods(app, tmp_path, monkeypatch):
     enter(app)
     f = fsm(app)
     calls: list[str] = []
-    for name in ("arm_note", "arm_arrow", "add_all_matches", "reset_arrow",
+    for name in ("arm_note", "arm_arrow", "arm_pocket", "add_all_matches", "reset_arrow",
                  "delete_selected", "undo", "redo"):
         monkeypatch.setattr(f, name, lambda n=name: calls.append(n))
     monkeypatch.setattr(f, "insert_symbol", lambda g: calls.append("sym:" + g))
     t = tb(app)
     # ttk invoke() is a no-op on disabled buttons, so run each Tcl command
     # directly: this proves what the button is wired to, regardless of state.
-    for key in ("add_note", "add_arrow", "add_all", "reset", "delete", "undo", "redo"):
+    for key in ("add_note", "add_arrow", "pocket", "add_all", "reset", "delete", "undo", "redo"):
         app.root.tk.call(str(t.buttons[key].cget("command")))
-    assert calls == ["arm_note", "arm_arrow", "add_all_matches", "reset_arrow",
+    assert calls == ["arm_note", "arm_arrow", "arm_pocket", "add_all_matches", "reset_arrow",
                      "delete_selected", "undo", "redo"]
     calls.clear()
     app.root.tk.call(str(t.symbol_buttons["Ø"].cget("command")))
@@ -227,6 +228,7 @@ def test_toolbar_enable_table(app, tmp_path):
     t, f = tb(app), fsm(app)
     b = t.buttons
     assert state(b["add_note"]) == "normal"
+    assert state(b["pocket"]) == "normal"
     for k in ("add_arrow", "add_all", "reset", "delete", "undo", "redo"):
         assert state(b[k]) == "disabled", k
     assert all(state(x) == "disabled" for x in t.symbol_buttons.values())

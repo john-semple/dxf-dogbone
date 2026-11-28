@@ -1,8 +1,8 @@
 # Brief — Machining Annotations (callouts) + PDF export
 
-> **Status: v4 (2026-11-27)** — A1/A2a/A2b implemented; **Letters mode (ADR-040)** added, see "Letters mode (v4, ADR-040)" at the end (newest wins on conflict).
+> **Status: v5 (2026-11-27)** — A1/A2a/A2b implemented; **Letters mode (ADR-040)** implemented; **Pocket regions (ADR-041)** added, see "Pocket regions (v5, ADR-041)" at the end (newest wins on conflict).
 > v1: user Q&A. v2: first independent review (ADR-038) + toolbar UI idea. **v3: second independent review (ADR-039)** — A2 split into A2a/A2b, toolbar view-compensation, PDF layout, validation, key/focus seams.
-> Authority: ADR-037, amended by ADR-038, amended by **ADR-039** (newest wins on conflict).
+> Authority: ADR-037, amended by ADR-038, amended by ADR-039, amended by ADR-040, amended by **ADR-041** (newest wins on conflict).
 > Session log (planning): `documentation/sessions/2026-11-27-ANNOTATE-plan.md`.
 > Phases: **A1** headless core + PDF writer · **A2a** core UI (rail section, canvas overlay, glue) · **A2b** toolbar + PDF dialog + GUI drive. Each phase starts only when the previous one's gates are green.
 
@@ -372,6 +372,14 @@ Per-callout option for features that would otherwise need many arrows (folds, re
 - **Geometry** (`annotate/letters.py`, screen + PDF identical, world units, `H`): circle → just outside the rim toward the note (+x if undefined); line → run midpoint + left normal × `1.0·H`; arc → arc midpoint radially outward; point → up-right. Orphan → drawn at `hint`, grey (PDF omits orphans as today). Pinned anchors are ignored but kept (switching back restores leaders). PDF content bbox includes the letters.
 - **Interaction:** panel "Show as: Arrows / Letters" radios + Tag entry (letters only, 3-char limit) + "Letters for all" button; each is one history push. Letters mode: no arrow handles; each letter is the selectable item (`Hit("handle", cid, arrow_index)`), Delete removes that target, Reset arrow disabled, no drag-sliding. Shift+click and "Add all holes" work in both styles.
 - **Out of scope:** pocket/region highlighting, dragging letters.
+
+## Pocket regions (v5, ADR-041)
+
+Click-to-fill pocket highlighting layered onto Letters mode (`documentation/briefs/ANNOTATE-REGIONS.md` is the binding spec; ADR-041):
+
+- **Model & sidecar (`annotate/model.py`, `annotate/sidecar.py`):** `Callout.kind` adds `"region"`; `Callout.seeds: tuple[Pt, ...] = ()`; `AnnotationSet.region_gap: float = 0.5` (valid `0.05..5.0`, clamped with warning). Region callouts carry `arrows == ()` and render in Letters style (fill + letter at each seed; note = key). Sidecar stays `version: 1` (new keys optional on load, always written; strict validation).
+- **Raster flood fill (`annotate/regions.py`, pure stdlib + `geometry` + `annotate.model`):** rasterises `Seg`/`Arc`/`Circ` (incl. dogbone arcs/throats; skips `PointEnt`/`TextEnt`/`PassThrough`) with 1-cell dilation (`cell = max(gap/2, sqrt(bbox_w*bbox_h / MAX_CELLS))`, `MAX_CELLS = 2_000_000`), floods from seed into merged world rectangles (3000-rect coarsening cap), LRU-cached (32 entries) by `geometry_fingerprint`.
+- **UI & PDF:** sticky **Pocket** toolbar button; Shift+click adds seeds to the selected region callout; rail "Pocket gap (mm)" slider (`0.1..2.0`); presets `POCKET ___ DEEP`, `POCKET THRU`, `CLEAR`, `REMOVE`. Screen draws stippled rects below geometry (`gray25` / `gray50` selected); PDF draws `setFillAlpha(0.28)` rects before geometry strokes with letters + legend parity. Visual annotation only; DXF export remains untouched.
 
 ## Risks / notes
 

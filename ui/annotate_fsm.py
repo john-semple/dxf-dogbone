@@ -26,17 +26,21 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Callable, Protocol, Sequence
 
-from annotate.autotext import apply_inch_alts, autotext
+from annotate.autotext import REGION_PRESETS, apply_inch_alts, autotext
 from annotate.hit import hit_test
 from annotate.letters import callout_labels, is_letters, letter_spot, valid_tag
 from annotate.model import (
     CALLOUT_STYLES,
+    MAX_SEEDS_PER_CALLOUT,
     PALETTE_SIZE,
+    REGION_GAP_MAX,
+    REGION_GAP_MIN,
     AnnotationHistory,
     AnnotationSet,
     Arrow,
     Callout,
 )
+from annotate.regions import RegionFill, compute_region, region_label_point, region_union
 from annotate.resolve import (
     ResolvedTarget,
     anchor_param_from_point,
@@ -50,12 +54,14 @@ from annotate.resolve import (
     target_at,
     text_height,
 )
-from geometry.entities import Entity, Pt
+from geometry.entities import Entity, PointEnt, Pt
 from geometry.tolerances import EPS_COINCIDE
 import ui.messages as msg
 
 TEXT_SCALE_MIN = 0.5
 TEXT_SCALE_MAX = 3.0
+REGION_GAP_SLIDER_MIN = 0.1
+REGION_GAP_SLIDER_MAX = 2.0
 _SCALE_STEP_EPS = 1e-9  # a scalar slider value, not a coordinate
 
 _KIND_OF_TARGET = {"circle": "hole", "arc": "arc", "line": "line", "point": "point"}
@@ -106,6 +112,16 @@ class ArrowView:
 
 
 @dataclass(frozen=True)
+class SeedView:
+    index: int
+    seed: Pt
+    fill: RegionFill
+    letter: Pt
+    orphan: bool
+    selected: bool
+
+
+@dataclass(frozen=True)
 class CalloutView:
     callout: Callout
     ordinal: int              # 1-based list order (ADR-039h)
@@ -114,6 +130,8 @@ class CalloutView:
     selected: bool
     label: str = ""           # key label: "#n" (arrow) or the letter / custom tag (ADR-040)
     letters: bool = False
+    region_fills: tuple[RegionFill, ...] = ()
+    seeds: tuple[SeedView, ...] = ()
 
 
 def same_target(a: ResolvedTarget, b: ResolvedTarget) -> bool:
@@ -147,6 +165,7 @@ class AnnotateFSM:
         self._drag: _Drag | None = None
         self._text_burst = False
         self._scale_burst = False
+        self._gap_burst = False
 
     # ------------------------------------------------------------ plumbing
     @property
@@ -238,24 +257,57 @@ class AnnotateFSM:
             box = note_box(co, h, wf)
             centre = Pt((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
             views: list[ArrowView] = []
-            for i, a in enumerate(co.arrows):
-                rt = self._resolve(a)
-                if rt.ok and rt.geom is not None:
-                    tip: Pt | None = anchor_point(rt, a.anchor, centre)
-                else:
-                    tip = a.hint
-                start = box_edge_point(box, tip) if tip is not None and not letters else None
-                spot = letter_spot(rt, a, centre, h) if letters else None
-                views.append(ArrowView(
-                    i, rt, tip, start, not rt.ok,
-                    selected=(co.cid == self.selected_cid and i == self.selected_arrow),
-                    letter=spot))
-            out.append(CalloutView(co, n + 1, box, tuple(views), co.cid == self.selected_cid,
-                                   labels[n], letters))
+            reg_fills: tuple[RegionFill, ...] = ()
+            seed_views: list[SeedView] = []
+            if co.kind == "region":
+                ok_seeds: list[Pt] = []
+                for idx_s, s_pt in enumerate(co.seeds):
+                    rf = compute_region(self._prims, s_pt, self.aset.region_gap)
+                    if rf.ok:
+                        ok_seeds.append(s_pt)
+                    seed_views.append(
+                        SeedView(
+                            idx_s,
+                            s_pt,
+                            rf,
+                            region_label_point(s_pt, rf),
+                            not rf.ok,
+                            selected=(co.cid == self.selected_cid and idx_s == self.selected_arrow),
+                        )
+                    )
+                if ok_seeds:
+                    reg_fills = region_union(self._prims, ok_seeds, self.aset.region_gap)
+            else:
+                for i, a in enumerate(co.arrows):
+                    rt = self._resolve(a)
+                    if rt.ok and rt.geom is not None:
+                        tip: Pt | None = anchor_point(rt, a.anchor, centre)
+                    else:
+                        tip = a.hint
+                    start = box_edge_point(box, tip) if tip is not None and not letters else None
+                    spot = letter_spot(rt, a, centre, h) if letters else None
+                    views.append(ArrowView(
+                        i, rt, tip, start, not rt.ok,
+                        selected=(co.cid == self.selected_cid and i == self.selected_arrow),
+                        letter=spot))
+            out.append(CalloutView(
+                co, n + 1, box, tuple(views), co.cid == self.selected_cid,
+                labels[n], letters, reg_fills, tuple(seed_views),
+            ))
         return out
 
     def orphan_count(self) -> int:
-        return sum(1 for co in self.aset.callouts for a in co.arrows if not self._resolve(a).ok)
+        arrow_orphans = sum(
+            1 for co in self.aset.callouts for a in co.arrows if not self._resolve(a).ok
+        )
+        region_orphans = sum(
+            1
+            for co in self.aset.callouts
+            if co.kind == "region"
+            for s in co.seeds
+            if not compute_region(self._prims, s, self.aset.region_gap).ok
+        )
+        return arrow_orphans + region_orphans
 
     # ----------------------------------------------------------- mode edges
     def enter(self) -> None:
@@ -281,6 +333,7 @@ class AnnotateFSM:
         """Swap in another document's set (open / close / clear session)."""
         self._text_burst = False
         self._scale_burst = False
+        self._gap_burst = False
         self.aset = aset
         self.history = AnnotationHistory(aset)
         self.armed = None
@@ -291,9 +344,14 @@ class AnnotateFSM:
 
     def end_bursts(self) -> None:
         """End a text-edit / slider burst; write the sidecar once."""
-        if self._text_burst or self._scale_burst:
+        if self._text_burst or self._scale_burst or self._gap_burst:
+            gap_was = self._gap_burst
             self._text_burst = False
             self._scale_burst = False
+            self._gap_burst = False
+            if gap_was:
+                self.ports.repaint()
+                self.ports.selection_changed()
             self.ports.persist()
 
     # --------------------------------------------------------------- Esc
@@ -302,7 +360,7 @@ class AnnotateFSM:
         selection, flush a text burst, (the shell drops focus from the Text).
         Level 2 (returns "exit"): leave the mode."""
         if (self.armed is not None or self.selected_cid is not None
-                or self._text_burst or self._scale_burst or text_focused):
+                or self._text_burst or self._scale_burst or self._gap_burst or text_focused):
             self.end_bursts()
             self.armed = None
             self._drag = None
@@ -342,7 +400,8 @@ class AnnotateFSM:
     # ----------------------------------------------------- enable predicates
     @property
     def can_add_arrow(self) -> bool:
-        return self.on and self.selected() is not None
+        co = self.selected()
+        return self.on and co is not None and co.kind != "region"
 
     def _first_circle_arrow(self, co: Callout) -> Arrow | None:
         for a in co.arrows:
@@ -395,6 +454,20 @@ class AnnotateFSM:
             return False
         self.armed = "arrow"
         self.ports.status(msg.ANNOT_STATUS_ARM_ARROW)
+        self.ports.repaint()
+        return True
+
+    def arm_pocket(self) -> bool:
+        """Sticky Pocket tool toggle: stays armed until Esc / right-click / click again."""
+        if not self.on:
+            return False
+        if self.armed == "pocket":
+            self.armed = None
+            self.ports.status(msg.ANNOT_STATUS_ENTER)
+            self.ports.repaint()
+            return False
+        self.armed = "pocket"
+        self.ports.status(msg.ANNOT_STATUS_ARM_POCKET)
         self.ports.repaint()
         return True
 
@@ -520,6 +593,12 @@ class AnnotateFSM:
             self._add_free_note(p)
             self.armed = None
             return
+        if self.armed == "pocket":
+            if shift and self.selected() is not None and self.selected().kind == "region":
+                self.add_seed(p)
+            else:
+                self.add_region(p)
+            return
         arrow = target_at(self._prims, p, self.ports.eps_pick(),
                           exclude_eids=self.ports.exclude_eids())
         if self.armed == "arrow":
@@ -628,15 +707,81 @@ class AnnotateFSM:
         self.ports.status(msg.ANNOT_ADD_ALL_DONE.format(n=len(fresh)))
         return len(fresh)
 
+    # ------------------------------------------------------- pocket regions
+    @staticmethod
+    def _region_fail_msg(reason: str) -> str:
+        if reason == "blocked":
+            return msg.ANNOT_REGION_BLOCKED
+        if reason == "too-large":
+            return msg.ANNOT_REGION_TOO_LARGE
+        return msg.ANNOT_REGION_UNBOUNDED
+
+    def add_region(self, p: Pt) -> Callout | None:
+        """Click inside an area while Pocket is armed -> new region callout. One push."""
+        fill = compute_region(self._prims, p, self.aset.region_gap)
+        if not fill.ok:
+            self.ports.status(self._region_fail_msg(fill.reason))
+            return None
+        self._begin_edit()
+        bbox = geometry_bbox(self._prims)
+        h = text_height(bbox, self.aset.text_scale)
+        cid = f"c{self.aset.next_seq}"
+        co = Callout(
+            cid, "region", REGION_PRESETS[0], True, Pt(0.0, 0.0),
+            self._next_color(), (), style="letters", seeds=(p,),
+        )
+        box = note_box(co, h, self.ports.width_fn)
+        rt_seed = ResolvedTarget(True, "point", PointEnt(cid, p))
+        pos = default_note_pos(rt_seed, bbox, h, box[2] - box[0])
+        co = replace(co, note_pos=pos)
+        self.aset.callouts.append(co)
+        self.aset.next_seq += 1
+        self.selected_cid, self.selected_arrow = cid, None
+        self._commit()
+        self.ports.selection_changed()
+        self.ports.repaint()
+        if fill.warnings:
+            self.ports.status(fill.warnings[0])
+        return co
+
+    def add_seed(self, p: Pt) -> bool:
+        """Shift+click while Pocket is armed -> add seed to selected region callout."""
+        co = self.selected()
+        if co is None or co.kind != "region":
+            return False
+        if len(co.seeds) >= MAX_SEEDS_PER_CALLOUT:
+            self.ports.status(msg.ANNOT_REGION_MAX_SEEDS)
+            return False
+        fill = compute_region(self._prims, p, self.aset.region_gap)
+        if not fill.ok:
+            self.ports.status(self._region_fail_msg(fill.reason))
+            return False
+        existing = region_union(self._prims, co.seeds, self.aset.region_gap)
+        if any(f.ok and f.rects == fill.rects for f in existing):
+            self.ports.status(msg.ANNOT_REGION_COVERED)
+            return False
+        self._begin_edit()
+        self._set(co.cid, seeds=co.seeds + (p,))
+        self.selected_arrow = None
+        self._commit()
+        self.ports.selection_changed()
+        if fill.warnings:
+            self.ports.status(fill.warnings[0])
+        return True
+
     # ------------------------------------------------------ delete / reset
     def delete_selected(self) -> bool:
-        """Selected arrow if a handle is selected, else the selected callout."""
+        """Selected arrow/seed if a handle is selected, else the selected callout."""
         co = self.selected()
         if not self.on or co is None:
             return False
         idx = self.selected_arrow
         self._begin_edit()
-        if idx is not None and 0 <= idx < len(co.arrows):
+        if co.kind == "region" and idx is not None and 0 <= idx < len(co.seeds):
+            seeds = co.seeds[:idx] + co.seeds[idx + 1:]
+            self._set(co.cid, seeds=seeds)
+            self.selected_arrow = None
+        elif idx is not None and 0 <= idx < len(co.arrows):
             arrows = co.arrows[:idx] + co.arrows[idx + 1:]
             # autotext keeps the text while no RESOLVED target remains
             self.aset.callouts[self._index(co.cid)] = self._regen(
@@ -666,7 +811,8 @@ class AnnotateFSM:
     # ------------------------------------------------- letters mode (ADR-040)
     @property
     def can_set_style(self) -> bool:
-        return self.on and self.selected() is not None
+        co = self.selected()
+        return self.on and co is not None and co.kind != "region"
 
     @property
     def can_set_tag(self) -> bool:
@@ -681,7 +827,8 @@ class AnnotateFSM:
         """Show the SELECTED callout as arrows or letters. One push. Text,
         ``text_auto``, ``kind`` and every arrow anchor are untouched."""
         co = self.selected()
-        if not self.on or co is None or style not in CALLOUT_STYLES or co.style == style:
+        if (not self.on or co is None or co.kind == "region"
+                or style not in CALLOUT_STYLES or co.style == style):
             return False
         self._begin_edit()
         self._set(co.cid, style=style)
@@ -740,7 +887,7 @@ class AnnotateFSM:
         if not self._text_burst:
             if text == co.text:
                 return
-            if self._scale_burst:
+            if self._scale_burst or self._gap_burst:
                 self.end_bursts()
             self.history.push()
             self._text_burst = True
@@ -769,10 +916,9 @@ class AnnotateFSM:
         return True
 
     def set_preset(self, text: str) -> bool:
-        """Line-callout preset (dropdown). Keeps ``text_auto`` (the line
-        auto-text never clobbers a chosen preset)."""
+        """Line/region callout preset (dropdown). Keeps ``text_auto``."""
         co = self.selected()
-        if co is None or co.kind != "line":
+        if co is None or co.kind not in ("line", "region"):
             return False
         self._begin_edit()
         self._set(co.cid, text=text)
@@ -786,12 +932,26 @@ class AnnotateFSM:
         if abs(v - self.aset.text_scale) < _SCALE_STEP_EPS:
             return
         if not self._scale_burst:
-            if self._text_burst:
+            if self._text_burst or self._gap_burst:
                 self.end_bursts()
             self.history.push()
             self._scale_burst = True
         self.aset.text_scale = v
         self.ports.repaint()
+
+    def set_region_gap(self, value: float, *, repaint: bool = True) -> None:
+        """Pocket gap slider: one push per drag burst; recompute & persist at ``end_bursts``."""
+        v = min(REGION_GAP_MAX, max(REGION_GAP_MIN, float(value)))
+        if abs(v - self.aset.region_gap) < _SCALE_STEP_EPS:
+            return
+        if not self._gap_burst:
+            if self._text_burst or self._scale_burst:
+                self.end_bursts()
+            self.history.push()
+            self._gap_burst = True
+        self.aset.region_gap = v
+        if repaint:
+            self.ports.repaint()
 
     def set_show_inch(self, flag: bool) -> None:
         """Toggle the inch alternate; regenerates every ``text_auto`` callout
@@ -802,10 +962,10 @@ class AnnotateFSM:
         self._begin_edit()
         self.aset.show_inch = flag
         for i, co in enumerate(self.aset.callouts):
-            if co.text_auto:
+            if co.text_auto and co.kind != "region":
                 self.aset.callouts[i] = self._regen(co)
             else:
-                # hand-edited note: only our own marked-number alternates change
+                # hand-edited note (and region notes): marked-number alternates only
                 self.aset.callouts[i] = replace(co, text=apply_inch_alts(co.text, flag))
         self._commit()
         self.ports.selection_changed()
@@ -830,8 +990,11 @@ class AnnotateFSM:
             self.selected_cid, self.selected_arrow = None, None
         else:
             co = self.selected()
+            limit = len(co.seeds) if (co is not None and co.kind == "region") else (
+                len(co.arrows) if co is not None else 0
+            )
             if (self.selected_arrow is not None and co is not None
-                    and self.selected_arrow >= len(co.arrows)):
+                    and self.selected_arrow >= limit):
                 self.selected_arrow = None
         self._commit()
         self.ports.selection_changed()

@@ -17,7 +17,11 @@ from annotate.letters import valid_tag
 from annotate.model import (
     CALLOUT_KINDS,
     CALLOUT_STYLES,
+    MAX_SEEDS_PER_CALLOUT,
     PALETTE_SIZE,
+    REGION_GAP_DEFAULT,
+    REGION_GAP_MAX,
+    REGION_GAP_MIN,
     TARGET_KINDS,
     AnnotationSet,
     Arrow,
@@ -68,6 +72,7 @@ def _to_json(aset: AnnotationSet, dxf_path: Path) -> dict:
         "dxf_size": size,
         "text_scale": aset.text_scale,
         "show_inch": aset.show_inch,
+        "region_gap": aset.region_gap,
         "next_seq": aset.next_seq,
         "callouts": [
             {
@@ -79,6 +84,7 @@ def _to_json(aset: AnnotationSet, dxf_path: Path) -> dict:
                 "color_idx": c.color_idx,
                 "style": c.style,
                 "tag": c.tag,
+                "seeds": [[p.x, p.y] for p in c.seeds],
                 "arrows": [
                     {
                         "target_eid": a.target_eid,
@@ -200,6 +206,21 @@ def _parse_callout(raw, index: int) -> Callout:
     tag = raw.get("tag")  # optional: missing / null -> auto
     if tag is not None and (not isinstance(tag, str) or not valid_tag(tag)):
         raise SidecarError(f"{where}: invalid tag {tag!r} (1-3 printable WinAnsi characters)")
+    if "seeds" in raw:
+        seeds_raw = raw["seeds"]
+        if not isinstance(seeds_raw, list):
+            raise SidecarError(f"{where}.seeds must be a list")
+        if len(seeds_raw) > MAX_SEEDS_PER_CALLOUT:
+            raise SidecarError(
+                f"{where}: too many seeds ({len(seeds_raw)}; limit {MAX_SEEDS_PER_CALLOUT})"
+            )
+        seeds = tuple(_pt(s, f"{where}.seeds[{j}]") for j, s in enumerate(seeds_raw))
+    else:
+        seeds = ()
+    if kind == "region" and arrows_raw:
+        raise SidecarError(f"{where}: region callout cannot have arrows")
+    if kind != "region" and seeds:
+        raise SidecarError(f"{where}: only region callouts may have seeds")
     return Callout(
         cid=_str(_need(raw, "cid", where), f"{where}.cid"),
         kind=kind,
@@ -210,6 +231,7 @@ def _parse_callout(raw, index: int) -> Callout:
         arrows=tuple(_parse_arrow(a, f"{where}.arrows[{j}]") for j, a in enumerate(arrows_raw)),
         style=style,
         tag=tag,
+        seeds=seeds,
     )
 
 
@@ -240,6 +262,11 @@ def load_sidecar(path: Path, *, dxf_path: Path | None = None) -> SidecarResult:
     dxf_size = _int(_need(root, "dxf_size", "sidecar"), "dxf_size")
     text_scale = _num(_need(root, "text_scale", "sidecar"), "text_scale")
     show_inch = _bool(_need(root, "show_inch", "sidecar"), "show_inch")
+    region_gap = (
+        _num(root["region_gap"], "region_gap")
+        if "region_gap" in root
+        else REGION_GAP_DEFAULT
+    )
     next_seq = _int(_need(root, "next_seq", "sidecar"), "next_seq")
     callouts_raw = _need(root, "callouts", "sidecar")
     if not isinstance(callouts_raw, list):
@@ -263,6 +290,10 @@ def load_sidecar(path: Path, *, dxf_path: Path | None = None) -> SidecarResult:
         clamped = max(TEXT_SCALE_MIN, min(TEXT_SCALE_MAX, text_scale))
         warnings.append(f"text_scale {text_scale:g} out of range; clamped to {clamped:g}")
         text_scale = clamped
+    if not REGION_GAP_MIN <= region_gap <= REGION_GAP_MAX:
+        clamped_gap = max(REGION_GAP_MIN, min(REGION_GAP_MAX, region_gap))
+        warnings.append(f"region_gap {region_gap:g} out of range; clamped to {clamped_gap:g}")
+        region_gap = clamped_gap
     if next_seq <= max_n:
         warnings.append(f"next_seq {next_seq} collided with existing ids; raised to {max_n + 1}")
         next_seq = max_n + 1
@@ -280,5 +311,11 @@ def load_sidecar(path: Path, *, dxf_path: Path | None = None) -> SidecarResult:
             if actual is not None and actual != dxf_size:
                 warnings.append("the DXF has changed size since these annotations were saved")
 
-    aset = AnnotationSet(callouts=callouts, next_seq=next_seq, text_scale=text_scale, show_inch=show_inch)
+    aset = AnnotationSet(
+        callouts=callouts,
+        next_seq=next_seq,
+        text_scale=text_scale,
+        show_inch=show_inch,
+        region_gap=region_gap,
+    )
     return SidecarResult(aset, warnings)

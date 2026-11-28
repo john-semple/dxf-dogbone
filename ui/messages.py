@@ -345,3 +345,25 @@ ANNOT_LETTERS_ALL = "Letters for all"
 ANNOT_TAG_INVALID = "Tag must be 1-3 printable characters (WinAnsi)."
 ANNOT_LETTERS_ALL_DONE = "Showing {n} callout(s) as letters."
 ANNOT_LETTERS_ALL_NONE = "Every callout is already shown as letters."
+# --- Pocket regions (ADR-041) ---
+ANNOT_TB_POCKET = "Pocket"
+ANNOT_TB_HINT_POCKET = (
+    "Pocket mode (sticky): click inside a pocket to highlight it, "
+    "Shift+click to add another. Esc or right-click cancels."
+)
+ANNOT_STATUS_ARM_POCKET = (
+    "Pocket mode: click inside a pocket to highlight it. "
+    "Shift+click adds to the selected region. Esc or right-click cancels."
+)
+ANNOT_GAP_LABEL = "Pocket gap (mm)"
+ANNOT_GAP_READOUT = "{gap} mm"
+ANNOT_REGION_HINT = (
+    "Fill edges stop ~1 cell short of line centres "
+    "(highlight only, not cut data)."
+)
+ANNOT_REGION_UNBOUNDED = "Area is not enclosed (outside part or gap wider than pocket gap)."
+ANNOT_REGION_BLOCKED = "Clicked on a line -- click inside the pocket."
+ANNOT_REGION_TOO_LARGE = "Region is too large to fill."
+ANNOT_REGION_COVERED = "That area is already covered by this region callout."
+ANNOT_REGION_MAX_SEEDS = "Maximum number of pocket seeds per callout reached."
+

@@ -33,6 +33,14 @@ LINE_PRESETS: tuple[str, ...] = (
     "BEND",
 )
 
+# First entry is the default auto-text of a new region callout (ADR-041).
+REGION_PRESETS: tuple[str, ...] = (
+    "POCKET ___ DEEP",
+    "POCKET THRU",
+    "CLEAR",
+    "REMOVE",
+)
+
 _DIA = "\u00d8"
 
 
@@ -109,6 +117,8 @@ def autotext(
     unchanged. A kind whose resolved targets contain no matching geometry also
     returns the text unchanged.
     """
+    if callout.kind == "region":
+        return callout.text if callout.text.strip() else REGION_PRESETS[0]
     live = [r for r in resolved if r.ok and r.geom is not None]
     if not live:
         return callout.text

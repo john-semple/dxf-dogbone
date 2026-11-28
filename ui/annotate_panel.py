@@ -25,13 +25,15 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from annotate.autotext import LINE_PRESETS
-from annotate.letters import FONT_SCALE
-from annotate.model import PALETTE_SIZE, TAG_MAX_LEN
+from annotate.autotext import LINE_PRESETS, REGION_PRESETS
+from annotate.letters import FONT_SCALE, is_letters
+from annotate.model import PALETTE_SIZE, REGION_GAP_DEFAULT, TAG_MAX_LEN
 from annotate.resolve import geometry_bbox, text_height
 from geometry.entities import Arc, Circ, Entity, PointEnt, Pt, Seg
 from rules.filters import eps_pick_from_scale
 from ui.annotate_fsm import (
+    REGION_GAP_SLIDER_MAX,
+    REGION_GAP_SLIDER_MIN,
     TEXT_SCALE_MAX,
     TEXT_SCALE_MIN,
     AnnotateFSM,
@@ -44,6 +46,7 @@ from ui.theme import COLORS, FONT_FAMILY, font as theme_font
 import ui.messages as msg
 
 ANNOT_TAG = "annot"
+ANNOT_FILL_TAG = "annot_fill"
 DRAG_PX = 5.0          # B1 drag threshold (brief: 5 px; below = a click)
 PICK_PX = 10.0         # feature pick radius (matches the corner workflow)
 HIT_PX = 6.0           # leader / note hit radius
@@ -170,6 +173,27 @@ class AnnotatePanel(ttk.Frame):
         self.scale.pack(fill=tk.X, pady=(2, 0))
         self.scale.bind("<ButtonRelease-1>", lambda _e: self.fsm.end_bursts())
         self.scale.bind("<FocusOut>", lambda _e: self.fsm.end_bursts())
+
+        gap_hdr = ttk.Frame(body, style="TFrame")
+        gap_hdr.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(gap_hdr, text=msg.ANNOT_GAP_LABEL, style="TLabel").pack(side=tk.LEFT)
+        self.gap_readout_var = tk.StringVar(
+            master=self, value=msg.ANNOT_GAP_READOUT.format(gap=f"{REGION_GAP_DEFAULT:.2f}")
+        )
+        ttk.Label(gap_hdr, textvariable=self.gap_readout_var, style="TLabel").pack(side=tk.RIGHT)
+        self.gap_scale = ttk.Scale(
+            body, from_=REGION_GAP_SLIDER_MIN, to=REGION_GAP_SLIDER_MAX,
+            orient=tk.HORIZONTAL, command=self._on_gap,
+        )
+        self.gap_scale.set(REGION_GAP_DEFAULT)
+        self.gap_scale.pack(fill=tk.X, pady=(2, 0))
+        self.gap_scale.bind("<ButtonRelease-1>", lambda _e: self.fsm.end_bursts())
+        self.gap_scale.bind("<FocusOut>", lambda _e: self.fsm.end_bursts())
+        self.region_hint = tk.Label(
+            body, text=msg.ANNOT_REGION_HINT, bg=COLORS["bg"], fg=COLORS["fg_muted"],
+            font=theme_font(8), wraplength=248, justify="left", anchor="w",
+        )
+        self.region_hint.pack(anchor="w", fill=tk.X, pady=(2, 0))
 
         self.show_var = tk.BooleanVar(master=self, value=True)
         ttk.Checkbutton(body, text=msg.ANNOT_SHOW, variable=self.show_var,
@@ -475,6 +499,13 @@ class AnnotatePanel(ttk.Frame):
             return
         self.fsm.set_text_scale(float(value))
 
+    def _on_gap(self, value) -> None:
+        if self._loading:
+            return
+        val = float(value)
+        self.gap_readout_var.set(msg.ANNOT_GAP_READOUT.format(gap=f"{val:.2f}"))
+        self.fsm.set_region_gap(val, repaint=False)
+
     def _on_show(self) -> None:
         self.fsm.set_show_annotations(self.show_var.get())
 
@@ -499,16 +530,28 @@ class AnnotatePanel(ttk.Frame):
             self._loaded_cid = cid
             self.text.configure(state="normal" if co is not None else "disabled")
             is_line = co is not None and co.kind == "line"
-            self.preset.configure(state="readonly" if is_line else "disabled")
-            self.preset_var.set(co.text if is_line and co.text in LINE_PRESETS else "")
+            is_region = co is not None and co.kind == "region"
+            if is_region:
+                self.preset.configure(values=REGION_PRESETS, state="readonly")
+                self.preset_var.set(co.text if co.text in REGION_PRESETS else "")
+            elif is_line:
+                self.preset.configure(values=LINE_PRESETS, state="readonly")
+                self.preset_var.set(co.text if co.text in LINE_PRESETS else "")
+            else:
+                self.preset.configure(state="disabled")
+                self.preset_var.set("")
             for i, sw in enumerate(self.swatches):
                 sw.configure(highlightbackground=(
                     COLORS["annot_selected"] if co is not None and co.color_idx == i
                     else COLORS["bg"]))
             self.scale.set(self.fsm.aset.text_scale)
+            self.gap_scale.set(self.fsm.aset.region_gap)
+            self.gap_readout_var.set(
+                msg.ANNOT_GAP_READOUT.format(gap=f"{self.fsm.aset.region_gap:.2f}")
+            )
             self.inch_var.set(self.fsm.aset.show_inch)
-            letters = co is not None and co.style == "letters"
-            self.style_var.set(co.style if co is not None else "arrow")
+            letters = co is not None and is_letters(co)
+            self.style_var.set("letters" if letters else (co.style if co is not None else "arrow"))
             for rb in self.style_radios.values():
                 rb.configure(state="normal" if self.fsm.can_set_style else "disabled")
             self._tag_cid = co.cid if letters and co is not None else None
@@ -576,8 +619,13 @@ class AnnotatePanel(ttk.Frame):
         px = self._px()
         t = self.viewer.transform
         on = fsm.mode == AnnotateMode.ON
+        any_fill = False
         for v in fsm.layout():
+            if v.region_fills:
+                any_fill = True
             self._paint_callout(v, h, px, t, on)
+        if any_fill:
+            self.viewer.canvas.tag_lower(ANNOT_FILL_TAG)
 
     def _paint_callout(self, v: CalloutView, h: float, px: int, t, on: bool) -> None:
         c = self.viewer.canvas
@@ -587,6 +635,19 @@ class AnnotatePanel(ttk.Frame):
         sel_col = COLORS["annot_selected"]
         tag = (ANNOT_TAG,)
         scale = t.scale
+
+        if v.region_fills:
+            stip = "gray50" if (v.selected and on) else "gray25"
+            ftag = (ANNOT_TAG, ANNOT_FILL_TAG)
+            for rf in v.region_fills:
+                if not rf.ok:
+                    continue
+                for rx0, ry0, rx1, ry1 in rf.rects:
+                    fx0, fy0 = t.to_screen(Pt(rx0, ry1))
+                    fx1, fy1 = t.to_screen(Pt(rx1, ry0))
+                    c.create_rectangle(
+                        fx0, fy0, fx1, fy1, fill=col, outline="", stipple=stip, tags=ftag
+                    )
 
         for av in v.arrows:
             if av.orphan:
@@ -633,24 +694,30 @@ class AnnotatePanel(ttk.Frame):
 
     def _paint_letters(self, v: CalloutView, col: str, ghost: str, sel_col: str,
                        px: int, t, on: bool) -> None:
-        """Letters mode (ADR-040): the label on each target, in the callout
-        colour (grey for an orphan); the selected callout gets a frame round each
-        letter (the selectable item) and the selected target a stronger one."""
+        """Letters mode (ADR-040) & pocket regions (ADR-041): the label on each
+        target/seed, in the callout colour (grey for an orphan); the selected
+        callout gets a frame round each letter (the selectable item) and the
+        selected target/seed a stronger one."""
         c = self.viewer.canvas
         font = self._font(max(FONT_PX_MIN, round(FONT_SCALE * px)), True)
         hw = max(7.0, 0.36 * px * len(v.label) + 4.0)
         hh = max(7.0, 0.62 * px)
-        for av in v.arrows:
-            if av.letter is None:
+        items: list[tuple[Pt | None, bool, bool]] = [
+            (av.letter, av.orphan, av.selected) for av in v.arrows
+        ] + [
+            (sv.letter, sv.orphan, sv.selected) for sv in v.seeds
+        ]
+        for spot, orphan, sel in items:
+            if spot is None:
                 continue
-            x, y = t.to_screen(av.letter)
+            x, y = t.to_screen(spot)
             c.create_text(x, y, text=v.label, anchor="center",
-                          fill=ghost if av.orphan else col, font=font, tags=(ANNOT_TAG,))
+                          fill=ghost if orphan else col, font=font, tags=(ANNOT_TAG,))
             if on and v.selected:
                 c.create_rectangle(
                     x - hw, y - hh, x + hw, y + hh,
-                    outline=sel_col if av.selected else col,
-                    width=2 if av.selected else 1, tags=(ANNOT_TAG,))
+                    outline=sel_col if sel else col,
+                    width=2 if sel else 1, tags=(ANNOT_TAG,))
 
     def _paint_leader(self, a: Pt, b: Pt, color: str, dash, h: float,
                       scale: float, t) -> None:

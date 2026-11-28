@@ -358,15 +358,17 @@ Pinned by M-ANNOTATE phase A1 (binding brief `documentation/briefs/ANNOTATE.md` 
 
 ```python
 # annotate/model.py  (stdlib + geometry)
-PALETTE_SIZE = 8; CALLOUT_KINDS = ("hole","arc","line","point","free"); TARGET_KINDS = ("circle","arc","line","point")
+PALETTE_SIZE = 8; CALLOUT_KINDS = ("hole","arc","line","point","free","region"); TARGET_KINDS = ("circle","arc","line","point")
 @dataclass(frozen=True) class Arrow:   target_eid: str; target_kind: str; anchor: float | None = None; hint: Pt | None = None
 @dataclass(frozen=True) class Callout: cid: str; kind: str; text: str; text_auto: bool; note_pos: Pt  # TOP-LEFT, Y-up
                                        color_idx: int; arrows: tuple[Arrow, ...]
                                        style: str = "arrow"; tag: str | None = None   # ADR-040 (trailing, defaulted)
+                                       seeds: tuple[Pt, ...] = ()                     # ADR-041 (trailing, defaulted)
 CALLOUT_STYLES = ("arrow","letters"); TAG_MAX_LEN = 3                                  # ADR-040
-@dataclass class AnnotationSet:        callouts: list[Callout]; next_seq: int = 1; text_scale: float = 1.0; show_inch: bool = False
+REGION_GAP_MIN = 0.05; REGION_GAP_MAX = 5.0; REGION_GAP_DEFAULT = 0.5; MAX_SEEDS_PER_CALLOUT = 500  # ADR-041
+@dataclass class AnnotationSet:        callouts: list[Callout]; next_seq: int = 1; text_scale: float = 1.0; show_inch: bool = False; region_gap: float = 0.5
 class AnnotationHistory:               # push BEFORE mutate; push clears redo; deep-copy snapshots;
-    def __init__(self, aset); push(); undo() -> bool; redo() -> bool; can_undo; can_redo   # restores the set IN PLACE
+    def __init__(self, aset); push(); undo() -> bool; redo() -> bool; can_undo; can_redo   # restores the set IN PLACE (incl. region_gap)
 
 # annotate/resolve.py  (geometry only)
 @dataclass(frozen=True) class ResolvedTarget: ok: bool; kind: str; geom: Seg | Arc | Circ | PointEnt | None  # lines: FULL run, canonical a->b
@@ -394,11 +396,19 @@ def hit_test(aset, primitives, p_world, eps_world, text_h, width_fn, *, selected
 def arrow_tip(rt, arrow, box_center) -> Pt | None                      # (A1 addition) anchor if resolved, else the orphan `hint`
 
 # annotate/autotext.py
-MM_PER_IN = 25.4; SYMBOLS; LINE_PRESETS
+MM_PER_IN = 25.4; SYMBOLS; LINE_PRESETS; REGION_PRESETS
 def fmt_mm(v) -> str; def fmt_in(v_mm) -> str; def hole_text(diameters_mm, *, show_inch, eps=EPS_COINCIDE) -> str
 def arc_text(r_mm, *, show_inch) -> str; def autotext(callout, resolved, *, show_inch, eps=EPS_COINCIDE) -> str
 def sanitize_winansi(text) -> (clean, n)
 def apply_inch_alts(text, show_inch) -> str   # (A2a addition) inch alternates on HAND-EDITED text: marked numbers only (Ø<n>, R<n>, <n>mm); idempotent, strips when off
+
+# annotate/regions.py  (ADR-041; stdlib + geometry + annotate.model only)
+MAX_CELLS = 2_000_000; MAX_RECTS = 3000; REGION_CACHE_SIZE = 32
+@dataclass(frozen=True) class RegionFill: ok: bool; rects: tuple[tuple[float, float, float, float], ...]; reason: str = ""; warnings: tuple[str, ...] = ()
+def geometry_fingerprint(primitives) -> int
+def compute_region(primitives, seed: Pt, gap: float, *, max_cells: int = MAX_CELLS) -> RegionFill
+def region_union(primitives, seeds, gap: float, *, max_cells: int = MAX_CELLS) -> tuple[RegionFill, ...]
+def region_label_point(seed: Pt, fill: RegionFill) -> Pt
 
 # annotate/sidecar.py  (stdlib json)
 class SidecarError(Exception); @dataclass class SidecarResult: aset: AnnotationSet; warnings: list[str]
@@ -431,6 +441,16 @@ def scale_label_for(s) -> str
 # ui/annotate_fsm.py: AnnotateFSM.set_style(style) -> bool; set_tag(tag, cid=None) -> bool; letters_for_all() -> int   # each ONE push
 #   can_set_style / can_set_tag / can_letters_all;  ArrowView.letter: Pt | None;  CalloutView.label: str, .letters: bool
 # ui/annotate_panel.py: style_var / style_radios{"arrow","letters"}, tag_var / tag_entry (ttk.Entry, 3-char validate), letters_all_btn
+```
+
+**UI helpers added for Pocket regions (ADR-041; `ui/` only)**
+
+```python
+# ui/annotate_fsm.py: AnnotateFSM.arm_pocket() -> bool; add_region(p) -> Callout | None; add_seed(p) -> bool;
+#   set_region_gap(value, *, repaint=True) -> None; SeedView(index, seed, fill, letter, orphan, selected);
+#   CalloutView.region_fills: tuple[RegionFill, ...], .seeds: tuple[SeedView, ...]; REGION_GAP_SLIDER_MIN = 0.1; REGION_GAP_SLIDER_MAX = 2.0
+# ui/annotate_panel.py: gap_scale (ttk.Scale 0.1..2.0) / gap_label; stippled region fills lowered below geometry/notes
+# ui/annotate_toolbar.py: buttons["pocket"] -> arm_pocket (sticky AnnotateArmed.TButton while armed == "pocket")
 ```
 
 **UI helpers added in A2b (additive; `ui/` only, annotate/ and pdf_io/ signatures unchanged)**

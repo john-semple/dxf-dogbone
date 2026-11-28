@@ -42,6 +42,7 @@ class AnnotateToolbar(ttk.Frame):
         actions: tuple[tuple[str, str, str, str], ...] = (
             ("add_note", msg.ANNOT_TB_ADD_NOTE, msg.ANNOT_TB_HINT_ADD_NOTE, "arm_note"),
             ("add_arrow", msg.ANNOT_TB_ADD_ARROW, msg.ANNOT_TB_HINT_ADD_ARROW, "arm_arrow"),
+            ("pocket", msg.ANNOT_TB_POCKET, msg.ANNOT_TB_HINT_POCKET, "arm_pocket"),
             ("add_all", msg.ANNOT_TB_ADD_ALL, msg.ANNOT_TB_HINT_ADD_ALL, "add_all_matches"),
             ("reset", msg.ANNOT_TB_RESET, msg.ANNOT_TB_HINT_RESET, "reset_arrow"),
             ("delete", msg.ANNOT_TB_DELETE, msg.ANNOT_TB_HINT_DELETE, "delete_selected"),
@@ -91,6 +92,7 @@ class AnnotateToolbar(ttk.Frame):
         b = self.buttons
         self._enable(b["add_note"], f.on)
         self._enable(b["add_arrow"], f.can_add_arrow)
+        self._enable(b["pocket"], f.on)
         self._enable(b["add_all"], f.can_add_all)
         self._enable(b["reset"], f.can_reset_arrow)
         self._enable(b["delete"], f.can_delete)
@@ -98,6 +100,7 @@ class AnnotateToolbar(ttk.Frame):
         self._enable(b["redo"], f.can_redo)
         b["add_note"].configure(style=STYLE_ARMED if f.armed == "note" else STYLE_NORMAL)
         b["add_arrow"].configure(style=STYLE_ARMED if f.armed == "arrow" else STYLE_NORMAL)
+        b["pocket"].configure(style=STYLE_ARMED if f.armed == "pocket" else STYLE_NORMAL)
         for btn in self.symbol_buttons.values():
             self._enable(btn, f.on and has_sel)
 
