@@ -347,5 +347,67 @@ def run_corner_workflow_clicks(canvas, click_seq: list[tuple[float, float]]) -> 
 | snapshot/undo/redo/revert, flag-decision persistence | `model/` | flags travel in snapshots (sticky per session; Revert-to-Original clears). Redo (ADR-027) keeps the state undo leaves; a new push, revert, fold designation, or sticky flag decision clears it. The pending queue is not in the snapshot |
 | pending-corner undo | `ui/` | ADR-016(j) record, ADR-029 history: confirm depth, Apply All batch restore, newest-first removal. Revert keeps the queue and drops that history |
 | zoom transform (px↔world) | `ui/` | but EPS_PICK derivation (px→world formula) lives in `rules/filters.py` |
+| annotation model + history, arrow resolution, picking, auto-text, note geometry, hit-test, sidecar JSON | `annotate/` | ADR-037/038/039; pure: imports stdlib + `geometry` only; ALL geometry tolerances live here (`matching_circle_eids`), never in `ui/` (ADR-006); never imported by `dxf_io/` |
+| PDF drawing writer (reportlab) | `pdf_io/` | ADR-037e/038f/039; the ONLY reportlab importer; may import reportlab, `geometry`, `model`, `annotate`, `dxf_io.export`; never tkinter, never `ezdxf` directly (transitive via `dxf_io.export` accepted); `ui/` imports it lazily |
 
-Rule: `geometry/` + `rules/` + `model/` are tkinter-free and ezdxf-free; `dxf_io/` + `ui/` may import their respective libraries.
+Rule: `geometry/` + `rules/` + `model/` are tkinter-free and ezdxf-free; `dxf_io/` + `ui/` may import their respective libraries. `annotate/` is additionally reportlab-free and imports only `geometry`; `reportlab` is imported by `pdf_io/` only; `dxf_io/` never imports `annotate/` or `pdf_io/` (AST-enforced by `tests/test_architecture_import_matrix.py`).
+
+## 6. Annotation + PDF API (`annotate/`, `pdf_io/`) — ADR-037 / ADR-038 / ADR-039
+
+Pinned by M-ANNOTATE phase A1 (binding brief `documentation/briefs/ANNOTATE.md` v3). Annotations are a separate document layer: NOT in `ModelState`, snapshots, or the exported DXF. Arrows reference entity ids (invariant 3); every tolerance is an explicit parameter (invariant 2). Signatures below are exactly as implemented; items marked **(A1 addition)** are additive to the brief and are the single source for A2.
+
+```python
+# annotate/model.py  (stdlib + geometry)
+PALETTE_SIZE = 8; CALLOUT_KINDS = ("hole","arc","line","point","free"); TARGET_KINDS = ("circle","arc","line","point")
+@dataclass(frozen=True) class Arrow:   target_eid: str; target_kind: str; anchor: float | None = None; hint: Pt | None = None
+@dataclass(frozen=True) class Callout: cid: str; kind: str; text: str; text_auto: bool; note_pos: Pt  # TOP-LEFT, Y-up
+                                       color_idx: int; arrows: tuple[Arrow, ...]
+@dataclass class AnnotationSet:        callouts: list[Callout]; next_seq: int = 1; text_scale: float = 1.0; show_inch: bool = False
+class AnnotationHistory:               # push BEFORE mutate; push clears redo; deep-copy snapshots;
+    def __init__(self, aset); push(); undo() -> bool; redo() -> bool; can_undo; can_redo   # restores the set IN PLACE
+
+# annotate/resolve.py  (geometry only)
+@dataclass(frozen=True) class ResolvedTarget: ok: bool; kind: str; geom: Seg | Arc | Circ | PointEnt | None  # lines: FULL run, canonical a->b
+def canonical_run_ends(a, b, eps=EPS_COINCIDE) -> (Pt, Pt)   # mirror of geometry/runs.py chain_run canonical rule; input-order independent
+def resolve_arrow(primitives, arrow, *, eps_coincide=EPS_COINCIDE) -> ResolvedTarget
+def target_at(primitives, p_world, eps_pick, *, exclude_eids=frozenset()) -> Arrow | None
+def matching_circle_eids(primitives, ref_eid, *, eps=EPS_COINCIDE, exclude_eids=frozenset()) -> list[str]  # includes ref itself
+def anchor_point(rt, anchor, toward) -> Pt;  def anchor_param_from_point(rt, p) -> float   # orphan rt -> ValueError
+def text_height(geom_bbox, text_scale) -> float;  def note_box(callout, text_h, width_fn) -> (x0, y0, x1, y1)
+def box_edge_point(box, toward) -> Pt;  def default_note_pos(rt, bbox, text_h, note_w) -> Pt
+def geometry_bbox(primitives) -> (minx, miny, maxx, maxy) | None      # (A1 addition) same convention as ui/canvas_view.entity_world_bbox
+
+# annotate/hit.py
+@dataclass(frozen=True) class Hit: kind: str; cid: str; arrow_index: int | None   # kind: "handle" | "note" | "leader"
+def hit_test(aset, primitives, p_world, eps_world, text_h, width_fn, *, selected_cid=None) -> Hit | None
+def arrow_tip(rt, arrow, box_center) -> Pt | None                      # (A1 addition) anchor if resolved, else the orphan `hint`
+
+# annotate/autotext.py
+MM_PER_IN = 25.4; SYMBOLS; LINE_PRESETS
+def fmt_mm(v) -> str; def fmt_in(v_mm) -> str; def hole_text(diameters_mm, *, show_inch, eps=EPS_COINCIDE) -> str
+def arc_text(r_mm, *, show_inch) -> str; def autotext(callout, resolved, *, show_inch, eps=EPS_COINCIDE) -> str
+def sanitize_winansi(text) -> (clean, n)
+
+# annotate/sidecar.py  (stdlib json)
+class SidecarError(Exception); @dataclass class SidecarResult: aset: AnnotationSet; warnings: list[str]
+def sidecar_path(dxf_path) -> Path; def save_sidecar(path, aset, *, dxf_path) -> None; def load_sidecar(path, *, dxf_path=None) -> SidecarResult
+
+# pdf_io/export_pdf.py  (reportlab, geometry, model, annotate, dxf_io.export)
+@dataclass class PdfResult: written: bool; warnings: list[str]; page: str; scale_label: str
+def export_pdf(state, aset, out_path, *, title, page="letter", remove_watermark=True, show_legend=True,
+               show_title_block=True, today=None, deterministic=False) -> PdfResult
+# (A1 additions — layout seam shared with tests)
+PAGE_MM: {"letter","a4","tabloid","a3"} -> portrait (w, h) mm;  PRINT_PALETTE: 8 RGB float tuples
+def plan_layout(page, content_w, content_h, n_legend, *, show_legend=True, show_title_block=True) -> PageLayout
+def scale_label_for(s) -> str
+```
+
+**Pinned behaviours (A1)**
+
+- **Resolution (ADR-039g):** direct eid → `Seg` whose `members` contains it → strip ONE leading `promoted-` and retry BOTH → type must equal `target_kind` (else orphan) → lines: `chain_run(primitives, found, eps_coincide)` → full run → `canonical_run_ends`. Pinned line `t` is along the canonical run (dominant axis increasing; tie → x then y; `eps_snap = eps·1e-6·max(1, span)`). `canonical_run_ends` is a hand-kept MIRROR of `chain_run`'s rule (geometry/ is frozen for A1); `tests/test_annotate_runs_drift.py` fails if they diverge. Known residual: at an exact tie (45°) `chain_run`'s member ORDER keys on the clicked direction; `canonical_run_ends` does not, so `t` is still click-independent.
+- **Pick:** tier 1 = direct hit within `eps_pick` (CIRCLE rim > ARC (span-aware, `(end−start) % 360`, ≤0 → 360) > LINE > POINT; ties by distance then first-wins); tier 2 = inside a CIRCLE (`d < r − eps_pick`), smallest wins. TextEnt / PassThrough never picked. Line arrows store raw `members[0] if members else eid`.
+- **Anchors / boxes:** circle/arc auto anchor = rim point toward `toward` (zero vector → angle 0; Arc ALWAYS clamped to its span, nearer end wins, tie → start); line auto = nearest point on the canonical run, pinned `t` clamped to [0,1]; PointEnt ignores the anchor. `box_edge_point` = where the ray from the box centre toward the target leaves the box (centre → middle of the right edge). `default_note_pos` offsets `6H` (+ `r` for circles) away from the bbox centroid; `direction.x < 0` shifts left by `note_w`; centroid == target → +x.
+- **hit_test:** handle (selected callout only; radius `max(eps_world, 0.45·text_h)`; orphan arrows get a handle at their `hint`, none if no hint) > note body (later callout on top) > leader (nearest within `eps_world`).
+- **Auto-text:** `hole`: `Ø6.35 THRU`, `4X Ø6.35 THRU`; mixed diameters = one line per diameter group in first-appearance order joined by `\n`; inch alt appended per line as ` (Ø.250")`. `arc`: `R3.175` / `nX R3.175`, inch ` (R.125")`. `line`: keeps any non-blank text, else `LINE_PRESETS[0]` (regenerate never clobbers a chosen preset). `point`/`free`: unchanged. Zero resolved targets (or none of the callout's kind) → `callout.text` unchanged. `sanitize_winansi` returns `n` = number of characters substituted (mapped or `?`).
+- **Sidecar:** save = temp file in the same folder + `os.replace` (temp removed on failure; `OSError` propagates, `ValueError` on non-finite). Load refusals (all `SidecarError`, file untouched): size > 5 MB, OS/Unicode/JSON errors (incl. `RecursionError`), `NaN`/`Infinity`, non-dict root, missing keys (all root, callout and arrow keys required), wrong types (bool is not an int/number), non-finite floats, `version != 1`, `color_idx` ∉ 0..7, unknown `kind`/`target_kind`, duplicate `cid`, > 5000 callouts. Soft + warning: `text_scale` clamped to [0.5, 3.0]; `next_seq` ≤ max numeric `c<n>` raised to `max+1`; `dxf_name` (case-insensitive) / `dxf_size` mismatch.
+- **PDF:** `prepare_export` on a deep copy; geometry, fold dashing, watermark filter and arrow resolution all use `prepared.state.primitives`. Layout in paper mm (margin 12, title 18, legend `rows·4.5+4`; legend directly above title; orientation from content bbox; `fit_rect = page − margins − bands`; `s = min(avail_w/bw, avail_h/bh)`; content bbox = geometry ∪ note boxes (+ `#n` tag) ∪ anchors ∪ MTEXT extents (`0.6·2.5·len`, text hangs down from the insertion point), +3 % of the larger side). Empty callouts omitted (ordinals keep LIST order); orphan arrows omitted. Warnings (exact lead-ins): `N unsupported entities (PassThrough)…`, `N orphan arrow(s)…`, `N empty-text callout(s)…`, `N character(s) not supported by the PDF font were replaced`, `nothing to draw…` (written=False), plus `prepare_export` warnings. `deterministic=True` → `Canvas(invariant=1, pageCompression=0)`. DXF byte-purity is pinned modulo ezdxf's own per-save timestamp/GUID stamps (`tests/test_annotate_dxf_purity.py` masks exactly those tokens).
