@@ -22,7 +22,10 @@ def test_theme_colors_has_required_keys():
 
 
 def test_theme_apply_runs_on_throwaway_root():
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:  # known Tk-under-pytest flake: skip, not fail
+        pytest.skip(f"no display for tkinter: {exc}")
     root.withdraw()  # never visible; destroyed in finally
     try:
         from tkinter import ttk

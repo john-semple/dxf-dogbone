@@ -47,6 +47,20 @@ COLORS: dict[str, str] = {
     # fold designation rendering (M5b: ACI-7-derived light tone on dark canvas;
     # the exported ACI constant FOLD_COLOR_CONST=7 lives in dxf_io/export.py)
     "fold_designated": "#facc15",  # warm gold — distinct from all workflow overlays
+    # machining annotations (ADR-037g): 8 colour-blind-safe hues for the dark
+    # canvas, same hue order as pdf_io's darker print palette
+    "annot_0": "#4aa8e8",       # blue
+    "annot_1": "#f0703a",       # vermillion
+    "annot_2": "#2fc99a",       # bluish green
+    "annot_3": "#d070b8",       # reddish purple
+    "annot_4": "#f0b030",       # orange
+    "annot_5": "#8fd0f5",       # sky
+    "annot_6": "#c8c850",       # olive
+    "annot_7": "#b0b4c0",       # grey
+    "annot_ghost": "#8a8d99",   # orphan arrows (target no longer exists)
+    "annot_selected": "#ffffff",  # selection outline + selected handle
+    "annot_toolbar_bg": "#32343e",   # toolbar strip above the canvas (A2b)
+    "annot_toolbar_sep": "#3a3b45",  # divider between action and symbol groups
     # accents
     "accent": "#3b82f6",        # Confirm / accent buttons
     "accent_active": "#2563eb",
@@ -134,6 +148,15 @@ def apply(root: tk.Misc) -> ttk.Style:
                     foreground=c["accent_fg"], relief="flat", borderwidth=0,
                     focuscolor=c["accent"], padding=(PAD_X, PAD_Y))
     style.map("Accent.TButton",
+              background=[("active", c["accent_active"]),
+                         ("disabled", c["bg_elevated"])],
+              foreground=[("disabled", c["fg_muted"])])
+    # Annotate toolbar: strip + armed (one-shot) button, FoldMode precedent.
+    style.configure("AnnotateBar.TFrame", background=c["annot_toolbar_bg"])
+    style.configure("AnnotateArmed.TButton", background=c["accent"],
+                    foreground=c["accent_fg"], relief="flat", borderwidth=0,
+                    focuscolor=c["accent"], padding=(PAD_X, PAD_Y // 2))
+    style.map("AnnotateArmed.TButton",
               background=[("active", c["accent_active"]),
                          ("disabled", c["bg_elevated"])],
               foreground=[("disabled", c["fg_muted"])])

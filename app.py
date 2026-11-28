@@ -11,10 +11,15 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from annotate.model import AnnotationSet
+from annotate.sidecar import SidecarError, load_sidecar, save_sidecar, sidecar_path
 from dxf_io import LoadRefused, load
 from model.model import Model
 from model.snapshots import SnapshotStack
 from model.state import ModelState
+from ui.annotate_fsm import AnnotateMode
+from ui.annotate_panel import AnnotatePanel
+from ui.annotate_toolbar import AnnotateToolbar
 from ui.apply_panel import ApplyAllWorkflowUI, ToolPanel
 from ui.canvas_view import Viewer
 from ui.collapsible import Sidebar
@@ -213,6 +218,30 @@ class App:
         self.extend_panel = self.tools_panel.extend_panel
         self.complete_panel = self.tools_panel.complete_panel
         self.radius_panel = self.tools_panel.radius_panel
+        # ADR-037 / ADR-039: Annotate is appended BELOW Tools (collapsed until
+        # the mode is entered). Always-on overlay via the Viewer painter hook.
+        self._sidecar_refused = False
+        self.annotate_panel = AnnotatePanel(
+            rail, self.viewer, self.model,
+            on_status=self.status_var.set,
+            can_enter=self._annotate_can_enter,
+            on_enter=self._annotate_entering,
+            on_mode_change=self._annotate_mode_changed,
+            persist=self._save_annotations,
+            on_export_pdf=self.export_pdf_dialog)
+        self.annotate_panel.pack(fill=tk.X, side=tk.TOP)
+        self.viewer.add_overlay_painter(self.annotate_panel.paint)
+        # A2b: toolbar strip above the canvas (packed only while Annotate is ON).
+        self.annotate_toolbar = AnnotateToolbar(
+            root, self.annotate_panel.fsm, self.status_var)
+        self.annotate_panel.add_state_listener(self.annotate_toolbar.refresh)
+        self._annotate_toolbar_shown = False
+        # Start with every rail drawer closed (each still opens on click; Annotate
+        # also opens itself when the mode is entered).
+        for _section in (self.fold_panel.section, self.panel.dogbone,
+                         self.tools_panel.section, self.annotate_panel.section):
+            if _section.expanded:
+                _section.toggle()
         self.viewer.canvas.pack(fill=tk.BOTH, expand=True)
         # Widget, not a canvas item: pan moves every canvas item, and
         # redraw deletes them. place() stays centered on resize.
@@ -242,8 +271,13 @@ class App:
         # the canvas — bound on the root so it works whenever the app
         # has focus. Fold mode takes precedence visually; toggling trim
         # while fold mode is ON is refused with a status hint.
+        # ADR-039d: every key below ignores events from text-entry widgets
+        # (see _is_text_widget); Delete is bound on the root ONLY.
         root.bind("<t>", self._toggle_trim_mode)
         root.bind("<T>", self._toggle_trim_mode)
+        root.bind("<n>", self._toggle_annotate_mode)
+        root.bind("<N>", self._toggle_annotate_mode)
+        root.bind("<Delete>", self._on_delete_key)
         root.bind("<Escape>", self._on_escape)
         # Same path as the Undo / Redo buttons, including fold and trim
         # refresh. Bound on the root so the shortcut works when focus is
@@ -278,6 +312,11 @@ class App:
         """Esc works when focus has left the canvas. Fold / trim / connect /
         complete, then a corner pick. ``return "break"`` so the canvas
         handler and this one do not both run."""
+        # ADR-039d: Annotate's two-level Esc first (the canvas has no
+        # <Escape> script while the mode is ON, so this fires exactly once).
+        if (self.annotate_panel is not None
+                and self.annotate_panel.fsm.mode == AnnotateMode.ON):
+            return self.annotate_panel.on_escape()
         from ui.complete_fsm import CompleteMode
         from ui.extend_fsm import ExtendMode
         from ui.fold_panel import FoldMode
@@ -311,11 +350,144 @@ class App:
         return None
 
     def _exit_sibling_modes(self, keep: str) -> None:
-        """ADR-033: at most one of fold or a Tools-column tool is ON."""
+        """ADR-033: at most one of fold, a Tools-column tool, or Annotate is ON."""
         if keep != "fold" and self.fold_panel is not None:
             self.fold_panel.force_exit()
         if keep != "tools" and self.tools_panel is not None:
             self.tools_panel.force_exit_all()
+        if keep != "annotate" and self.annotate_panel is not None:
+            self.annotate_panel.force_exit()
+
+    # ------------------------------------------------------------ annotate
+    @staticmethod
+    def _is_text_widget(ev) -> bool:
+        """ADR-039d focus guard: True when the key event came from a widget
+        that types text. ``ev is None`` (direct calls from tests) is NOT one."""
+        widget = getattr(ev, "widget", None)
+        return isinstance(widget, (tk.Entry, ttk.Entry, ttk.Combobox, tk.Text))
+
+    def _toggle_annotate_mode(self, ev=None):
+        """N key: toggle Annotate (guarded like T)."""
+        if self._is_text_widget(ev):
+            return None
+        self.annotate_panel.toggle_mode()
+        return "break"
+
+    def _on_delete_key(self, ev=None):
+        """Delete: root-only binding; acts only while Annotate is ON."""
+        if self._is_text_widget(ev):
+            return None
+        if self.annotate_panel.fsm.mode != AnnotateMode.ON:
+            return None
+        self.annotate_panel.fsm.delete_selected()
+        return "break"
+
+    def _annotate_can_enter(self) -> bool:
+        """ADR-038m: no source file -> Annotate entry is refused with a toast."""
+        if self.source_path is None or self.model is None:
+            self.status_var.set(msg.ANNOT_NEED_FILE)
+            return False
+        return True
+
+    def _annotate_entering(self) -> None:
+        """Entry: sibling modes exit, and an in-progress corner pick is
+        cancelled (dock card hidden) via the routine Esc uses; the queue stays."""
+        from ui.workflow import WorkflowState
+
+        self._exit_sibling_modes("annotate")
+        wf = self.workflow
+        if wf is not None and wf.fsm.state not in (
+                WorkflowState.IDLE, WorkflowState.PICK_EDGE1):
+            wf._abort_pick()
+            wf.start()
+
+    def _set_annotate_toolbar(self, show: bool) -> None:
+        """Show / hide the toolbar strip with VIEW COMPENSATION (ADR-039a):
+        packing a strip above the canvas moves the canvas top edge in window
+        space while ``ViewTransform`` is relative to the canvas top-left, so
+        the drawing would jump. Record the canvas root-y, pack/forget, flush
+        layout, then pan content + transform by the opposite delta (the same
+        two calls ``Viewer._on_drag`` makes). Scale is untouched."""
+        if show == self._annotate_toolbar_shown:
+            return
+        canvas = self.viewer.canvas
+        before = canvas.winfo_rooty()
+        if show:
+            self.annotate_toolbar.refresh()
+            self.annotate_toolbar.pack(side=tk.TOP, fill=tk.X, before=canvas)
+        else:
+            self.annotate_toolbar.pack_forget()
+        self._annotate_toolbar_shown = show
+        self.root.update_idletasks()
+        delta = canvas.winfo_rooty() - before
+        if delta:
+            canvas.move("all", 0, -delta)
+            self.viewer.transform = self.viewer.transform.panned_by(0, -delta)
+
+    def _annotate_mode_changed(self, on: bool) -> None:
+        self._set_annotate_toolbar(on)
+        self._sync_history_buttons()
+        if not on and self.workflow is not None:
+            # give the status line back to the corner workflow
+            self.workflow._sync_view()
+
+    def _sync_history_buttons(self) -> None:
+        """ADR-039e. Installed as ``stack.on_change`` at BOTH assignment sites
+        and called on mode enter/exit. Mode ON greys the pinned geometry
+        Undo / Redo / Revert / Apply All (``ui/apply_panel.py`` stays frozen);
+        every other time it is exactly ``workflow._notify_queue()``."""
+        if self.workflow is not None:
+            self.workflow._notify_queue()
+        if self.annotate_panel.fsm.mode == AnnotateMode.ON:
+            self.panel.set_undo_enabled(False)
+            self.panel.set_redo_enabled(False)
+            self.panel.set_revert_enabled(False)
+            self.panel.apply_btn.config(state=tk.DISABLED)
+
+    def _load_annotations(self, model: Model | None) -> str:
+        """Point the panel at ``model`` and swap in this file's annotations
+        (sidecar if present, else an empty set). Never raises, never opens a
+        modal. Returns a status suffix ("" when nothing to report)."""
+        self._sidecar_refused = False
+        notes: list[str] = []
+        aset = AnnotationSet()
+        if self.source_path is not None:
+            sp = sidecar_path(self.source_path)
+            if sp.exists():
+                try:
+                    res = load_sidecar(sp, dxf_path=self.source_path)
+                except SidecarError as exc:
+                    self._sidecar_refused = True
+                    notes.append(msg.ANNOT_SIDECAR_REFUSED.format(reason=exc))
+                else:
+                    aset = res.aset
+                    if res.warnings:
+                        notes.append(msg.ANNOT_SIDECAR_WARN.format(
+                            warnings="; ".join(res.warnings)))
+        panel = self.annotate_panel
+        panel.model = model
+        panel.fsm.load_set(aset)
+        panel.load_document()
+        if model is not None and not self._sidecar_refused:
+            orphans = panel.fsm.orphan_count()
+            if orphans:
+                notes.append(msg.ANNOT_ORPHANS.format(n=orphans))
+        return "  ".join(notes)
+
+    def _save_annotations(self) -> None:
+        """Sidecar write at committed edits / burst ends only (never per
+        keystroke). Failures toast and continue in memory; an unreadable
+        existing sidecar is never overwritten."""
+        if self.source_path is None:
+            return
+        if self._sidecar_refused:
+            self.status_var.set(msg.ANNOT_SAVE_BLOCKED)
+            return
+        try:
+            save_sidecar(sidecar_path(self.source_path),
+                         self.annotate_panel.fsm.aset, dxf_path=self.source_path)
+        except (OSError, ValueError) as exc:
+            self.status_var.set(msg.ANNOT_SAVE_FAILED.format(reason=exc))
 
     def _tool_radius_mm(self) -> float | None:
         """ADR-036: fillet R = Dogbone panel tool diameter / 2."""
@@ -324,8 +496,10 @@ class App:
             return None
         return dia / 2.0
 
-    def _toggle_trim_mode(self, _ev=None) -> None:
+    def _toggle_trim_mode(self, ev=None) -> None:
         """T key: toggle Trim via the Tools button column."""
+        if self._is_text_widget(ev):
+            return
         if self.tools_panel is not None:
             self.tools_panel._on_tool_click("trim")
         self._update_confirm()
@@ -346,7 +520,7 @@ class App:
             self.tools_panel.model = self.model
             self.tools_panel.stack = stack
             self.fold_panel.stack = stack
-            stack.on_change = self.workflow._notify_queue
+            stack.on_change = self._sync_history_buttons  # ADR-039e site 1
             self._update_confirm()
 
     def _exit_edit_modes(self) -> None:
@@ -377,7 +551,7 @@ class App:
         self.workflow.queue.clear()
         self.workflow.clear_unapplied_undo()
         self.workflow.bind_history_hooks(stack)
-        stack.on_change = self.workflow._notify_queue
+        stack.on_change = self._sync_history_buttons  # ADR-039e site 2
         stack.push_load()
         if layer_of is not None:
             self.fold_panel.on_load(layer_of)
@@ -391,6 +565,7 @@ class App:
             self.workflow.fsm.esc()
             self.workflow._sync_view()
         self._update_confirm()
+        self._sync_history_buttons()  # ADR-039e: stays greyed while Annotate is ON
 
     def _paint_file_chip(self, hot: bool) -> None:
         bg = THEME["file_chip_hover"] if hot else THEME["file_chip"]
@@ -432,6 +607,7 @@ class App:
         self.model = model
         self.source_path = None
         self.header = {}
+        self._load_annotations(model)  # empty set; before the first repaint
         self.viewer.set_model(model.state)
         self.root.title(_TITLE)
         self._show_empty_hint()
@@ -449,13 +625,25 @@ class App:
         if applied:
             self.summary_var.set("")
 
-    def _on_undo_key(self, _ev=None):
-        """Ctrl+Z. ``return "break"`` so the key is not also typed."""
+    def _on_undo_key(self, ev=None):
+        """Ctrl+Z. ``return "break"`` so the key is not also typed.
+        Text-entry widgets keep their own undo (ADR-039d focus guard);
+        Annotate ON routes to the annotation history only (ADR-038j)."""
+        if self._is_text_widget(ev):
+            return None
+        if self.annotate_panel.fsm.mode == AnnotateMode.ON:
+            self.annotate_panel.fsm.undo()
+            return "break"
         self.on_undo()
         return "break"
 
-    def _on_redo_key(self, _ev=None):
+    def _on_redo_key(self, ev=None):
         """Ctrl+Y. ``return "break"`` so the key is not also typed."""
+        if self._is_text_widget(ev):
+            return None
+        if self.annotate_panel.fsm.mode == AnnotateMode.ON:
+            self.annotate_panel.fsm.redo()
+            return "break"
         self.on_redo()
         return "break"
 
@@ -530,6 +718,46 @@ class App:
                 msg.EXPORT_SAVED.format(name=dialog.saved_path.name)
             )
 
+    def export_pdf_dialog(self) -> None:
+        """Annotate rail "Export PDF...". ``pdf_io`` (reportlab) is imported
+        LAZILY here so the app runs without it; missing -> pinned message.
+        Text bursts are flushed first. Export is read-only on the model."""
+        if self.model is None or self.source_path is None:
+            self.status_var.set(msg.PDF_NEED_FILE)
+            return
+        try:
+            from pdf_io.export_pdf import export_pdf
+        except ImportError:  # ModuleNotFoundError is a subclass
+            self.status_var.set(msg.PDF_MISSING)
+            return
+        from ui.export_pdf_dialog import ExportPdfDialog
+
+        fsm = self.annotate_panel.fsm
+        fsm.end_bursts()
+        model = self.model
+        source = self.source_path
+
+        def run(out_path: Path, opts):
+            return export_pdf(
+                model.state, fsm.aset, out_path, title=source.stem, page=opts.page,
+                remove_watermark=opts.remove_watermark,
+                show_legend=opts.show_legend,
+                show_title_block=opts.show_title_block)
+
+        dialog = ExportPdfDialog(
+            self.root, source, self.export_dir or source.parent, run)
+        self.root.wait_window(dialog)
+        if dialog.missing:
+            self.status_var.set(msg.PDF_MISSING)
+        if dialog.saved_path is not None:
+            self.export_dir = dialog.saved_path.parent
+            warnings = list(getattr(dialog.result, "warnings", []))
+            if warnings:
+                self.status_var.set(msg.PDF_WRITTEN_WARNINGS.format(
+                    path=dialog.saved_path, warnings="; ".join(warnings)))
+            else:
+                self.status_var.set(msg.PDF_WRITTEN.format(path=dialog.saved_path))
+
     def open_dialog(self) -> None:
         if self.source_path is not None:
             if not messagebox.askyesno(msg.CLOSE_DXF_TITLE, msg.CLOSE_DXF_BODY):
@@ -553,6 +781,9 @@ class App:
         self.model = model
         self.source_path = path
         self.header = dict(result.header)
+        # Annotations first, so the overlay painter never draws the previous
+        # file's callouts over this geometry (sidecar problems: status only).
+        annot_note = self._load_annotations(model)
         self.viewer.set_model(model.state)
         self._hide_empty_hint()
         self.root.title(f"{_TITLE} - {path.name}")
@@ -563,9 +794,8 @@ class App:
                 "Loaded with warnings",
                 "\n".join(result.warnings),
             )
-        self.status_var.set(
-            f"{path.name}: {len(result.model_state.primitives)} entities loaded"
-        )
+        loaded = f"{path.name}: {len(result.model_state.primitives)} entities loaded"
+        self.status_var.set(f"{loaded}  {annot_note}" if annot_note else loaded)
 
 
 def main() -> int:

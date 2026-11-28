@@ -27,6 +27,7 @@ echo Using Python via: !PYTHON!
 if exist ".venv\Scripts\python.exe" (
     echo Reusing existing venv:
     .venv\Scripts\python.exe -c "import sys; print('  venv Python:', sys.version.split()[0])"
+    .venv\Scripts\python.exe -c "import ezdxf, reportlab" 2>nul || .venv\Scripts\python.exe -m pip install -r requirements.txt --quiet
 ) else (
     !PYTHON! -m venv .venv || (echo ERROR: venv creation failed & exit /b 1)
     .venv\Scripts\python.exe -m pip install -r requirements.txt --quiet || (echo ERROR: pip install failed - delete the .venv folder and re-run run.bat & exit /b 1)

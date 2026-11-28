@@ -7,6 +7,9 @@ Usage:
                                                    synthetic-event drive of all three
                                                    sample corners + M4 apply-undo-apply,
                                                    revert, overlap warn-and-skip drives
+    python tools/verify_gui.py --annotate      -> M-ANNOTATE A2b: click hole, Shift+click
+                                                   hole, click line, drag a note, export
+                                                   PDF to a temp folder (warnings empty)
 
 Agents cannot see the canvas: this drives the tkinter canvas with synthetic
 events (event_generate, with direct-method fallback recorded in the dump),
@@ -466,7 +469,8 @@ def main() -> int:
     full = "--full" in args
     folds = "--folds" in args
     trim = "--trim" in args
-    args = [a for a in args if a not in ("--full", "--folds", "--trim")]
+    annotate = "--annotate" in args
+    args = [a for a in args if a not in ("--full", "--folds", "--trim", "--annotate")]
     files = [Path(a) for a in args] if args else GOLDEN
     ok_all = True
     print(f"{'file':40} result")
@@ -521,6 +525,13 @@ def main() -> int:
             ok, msg_ = False, f"harness error: {type(exc).__name__}: {exc}"
         ok_all &= ok
         print(f"{'M-TRIM trim tool (--trim)':40} {'PASS' if ok else 'FAIL'} - {msg_}")
+    if annotate:
+        try:
+            ok, msg_ = verify_annotate_flow()
+        except Exception as exc:  # noqa: BLE001
+            ok, msg_ = False, f"harness error: {type(exc).__name__}: {exc}"
+        ok_all &= ok
+        print(f"{'M-ANNOTATE A2b drive (--annotate)':40} {'PASS' if ok else 'FAIL'} - {msg_}")
     print("ALL PASS" if ok_all else "FAILURES PRESENT")
     return 0 if ok_all else 1
 
@@ -1183,6 +1194,152 @@ def verify_trim_tool() -> tuple[bool, str]:
     finally:
         root.destroy()
 
+
+# ---------------------------------------------------------------------------
+# M-ANNOTATE A2b: annotate toolbar + PDF export drive (--annotate)
+# ---------------------------------------------------------------------------
+
+
+def verify_annotate_flow() -> tuple[bool, str]:
+    """Synthetic drive on the REAL App (off-screen mapped window): click hole A,
+    Shift+click hole B (one 2-arrow callout), click a line (second callout), drag
+    one note, export a PDF through the real dialog into a temp folder -> the
+    file exists and the export warnings are empty. Also checks the toolbar
+    show/hide keeps the drawing in place and that the sidecar is written."""
+    import shutil
+    import tempfile
+
+    from app import App
+    from annotate.resolve import target_at
+    from ui.annotate_fsm import AnnotateMode
+    import ui.export_pdf_dialog as pdf_dialog
+
+    sample = Path(__file__).resolve().parents[1] / "samples" / "base-rectangular-before-AI.DXF"
+    tmp = Path(tempfile.mkdtemp(prefix="verify_annotate_"))
+    root = tk.Tk()
+    root.withdraw()
+    results: list = []
+    real_dialog = pdf_dialog.ExportPdfDialog
+    try:
+        app = App(root)
+        root.overrideredirect(True)
+        root.geometry("1200x800+-2400+-2400")
+        root.deiconify()
+        root.update()
+        dxf = tmp / "part.dxf"
+        shutil.copy(sample, dxf)
+        app.open_path(dxf)
+        root.update()
+        panel, fsm, canvas = app.annotate_panel, app.annotate_panel.fsm, app.viewer.canvas
+        prims = app.model.state.primitives
+        holes = [e for e in prims if isinstance(e, Circ)]
+        assert len(holes) >= 2, f"need 2 holes in the sample, found {len(holes)}"
+
+        def to_px(p: Pt) -> tuple[int, int]:
+            sx, sy = app.viewer.transform.to_screen(p)
+            return int(round(sx)), int(round(sy))
+
+        def root_px(p: Pt) -> tuple[float, float]:
+            sx, sy = app.viewer.transform.to_screen(p)
+            return canvas.winfo_rootx() + sx, canvas.winfo_rooty() + sy
+
+        def click(p: Pt, shift: bool = False) -> None:
+            x, y = to_px(p)
+            pre = "<Shift-" if shift else "<"
+            canvas.event_generate(f"{pre}ButtonPress-1>", x=x, y=y)
+            canvas.event_generate(f"{pre}ButtonRelease-1>", x=x, y=y)
+            root.update()
+
+        # --- toolbar shows without moving the drawing
+        probe = holes[0].center
+        scale0 = app.viewer.transform.scale
+        before = root_px(probe)
+        panel.toggle_mode()
+        root.update()
+        assert fsm.mode == AnnotateMode.ON
+        assert app.annotate_toolbar.winfo_manager() == "pack", "toolbar not shown"
+        after = root_px(probe)
+        assert app.viewer.transform.scale == scale0
+        assert abs(after[0] - before[0]) <= 1 and abs(after[1] - before[1]) <= 1, (
+            f"drawing moved on toolbar show: {before} -> {after}")
+
+        # --- hole A, Shift+click hole B -> ONE callout with two arrows
+        a, b = holes[0], holes[1]
+        click(Pt(a.center.x + a.r, a.center.y))
+        assert len(fsm.aset.callouts) == 1 and fsm.selected() is not None
+        click(Pt(b.center.x + b.r, b.center.y), shift=True)
+        assert len(fsm.aset.callouts) == 1, "Shift+click must not add a callout"
+        assert len(fsm.aset.callouts[0].arrows) == 2, "Shift+click did not join hole B"
+
+        # --- a line -> second callout (nothing selected-arrow gating: plain click)
+        eps = panel.eps_pick()
+        line_pt = None
+        for e in prims:
+            if isinstance(e, Seg):
+                mid = Pt((e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2)
+                hit = target_at(prims, mid, eps)
+                if hit is not None and hit.target_kind == "line":
+                    line_pt = mid
+                    break
+        assert line_pt is not None, "no pickable line in the sample"
+        click(line_pt)
+        assert len(fsm.aset.callouts) == 2 and fsm.aset.callouts[1].kind == "line"
+
+        # --- drag one note (first callout) well past the 5 px threshold
+        view = fsm.layout()[0]
+        x0, y0, x1, y1 = view.box
+        centre = Pt((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+        old_pos = fsm.aset.callouts[0].note_pos
+        cx, cy = to_px(centre)
+        canvas.event_generate("<ButtonPress-1>", x=cx, y=cy)
+        for step in (6, 20, 40, 60):
+            canvas.event_generate("<B1-Motion>", x=cx + step, y=cy + step // 2)
+        canvas.event_generate("<ButtonRelease-1>", x=cx + 60, y=cy + 30)
+        root.update()
+        new_pos = fsm.aset.callouts[0].note_pos
+        assert (new_pos.x, new_pos.y) != (old_pos.x, old_pos.y), "note did not move"
+        assert len(fsm.aset.callouts[0].arrows) == 2 and len(fsm.aset.callouts) == 2
+        assert (tmp / "part.annot.json").exists(), "sidecar not written after edits"
+
+        # --- export PDF through the REAL dialog, driven via after()
+        out_dir = tmp / "pdfs"
+        out_dir.mkdir()
+
+        class AutoDialog(real_dialog):
+            def __init__(self, *args):
+                super().__init__(*args)
+                self._folder.set(str(out_dir))
+                results.append(self)
+                self.after(50, self.ok)
+
+        pdf_dialog.ExportPdfDialog = AutoDialog
+        app.export_pdf_dialog()
+        root.update()
+        assert results, "dialog was not opened"
+        dlg = results[0]
+        pdf = out_dir / "part_machining.pdf"
+        assert dlg.saved_path == pdf and pdf.exists(), f"PDF missing: {dlg.saved_path}"
+        assert pdf.read_bytes().startswith(b"%PDF"), "not a PDF"
+        warns = list(getattr(dlg.result, "warnings", ["<no result>"]))
+        assert warns == [], f"PDF export warnings: {warns}"
+        assert app.status_var.get() == f"PDF written: {pdf}", app.status_var.get()
+
+        # --- mode exit hides the toolbar and the drawing is back in place
+        panel.toggle_mode()
+        root.update()
+        assert app.annotate_toolbar.winfo_manager() == "", "toolbar not hidden"
+        end = root_px(probe)
+        assert abs(end[0] - before[0]) <= 1 and abs(end[1] - before[1]) <= 1, (
+            f"drawing moved on toolbar hide: {before} -> {end}")
+        return True, (f"2 callouts (2+1 arrows), note dragged, PDF {pdf.stat().st_size} B, "
+                      f"warnings none, toolbar stable")
+    finally:
+        pdf_dialog.ExportPdfDialog = real_dialog
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+        shutil.rmtree(tmp, ignore_errors=True)
 
 if __name__ == "__main__":
     sys.exit(main())
