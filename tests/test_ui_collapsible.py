@@ -99,7 +99,10 @@ def test_app_rail_pins_commands_above_sections():
             app.fold_panel,
             app.panel.dogbone,
             app.tools_panel,
+            app.annotate_panel,  # M-ANNOTATE: 4th section, appended below Tools
         ]
+        assert app.annotate_panel.section.title == msg.SECTION_ANNOTATE
+        assert app.annotate_panel.section.expanded is False  # starts collapsed
         assert app.panel.commands.master is app.sidebar.pin
         assert app.panel.commands in app.sidebar.pin.pack_slaves()
         assert app.panel.dogbone.master is app.sidebar.body
@@ -151,6 +154,7 @@ def test_column_stays_put_until_sections_pass_the_viewport():
             app.panel.dogbone,
             app.fold_panel.section,
             app.tools_panel.section,
+            app.annotate_panel.section,  # starts collapsed: the loop expands it too
         )
         for section in sections:
             if section.expanded:

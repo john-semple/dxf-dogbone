@@ -250,3 +250,52 @@ def deletion_summary(
 def reasons_text(reasons: list[str]) -> str:
     """Bullet-less reason list appended to the summary line."""
     return " | ".join(reasons)
+
+# -- machining annotations (ADR-037/038/039; ASCII only, pinned by tests) ----
+SECTION_ANNOTATE = "Annotate"
+ANNOT_MODE_TOGGLE_ON = "Annotate"
+ANNOT_MODE_TOGGLE_OFF = "Done annotating"
+ANNOT_HINT = (
+    "Click a hole, arc or line to add a callout. Shift+click adds an arrow "
+    "to the selected callout. Drag a note or an arrowhead to move it."
+)
+ANNOT_NOTE_LABEL = "Note text"
+ANNOT_PRESET_LABEL = "Line preset"
+ANNOT_COLOR_LABEL = "Colour"
+ANNOT_SCALE_LABEL = "Text size"
+ANNOT_SHOW = "Show annotations"
+ANNOT_INCH = "Add inch alternates"
+ANNOT_SUMMARY = "{n} callout(s)"
+ANNOT_SUMMARY_ORPHANS = "{n} callout(s), {o} orphan"
+# status line prompts
+ANNOT_STATUS_ENTER = (
+    "Annotate: click a hole, arc or line to add a callout. "
+    "Shift+click adds an arrow. Esc clears; Esc again exits."
+)
+ANNOT_STATUS_EXIT = "Exited annotate mode."
+ANNOT_STATUS_ARM_NOTE = "Click the drawing to place a free note. Esc or right-click cancels."
+ANNOT_STATUS_ARM_ARROW = (
+    "Click a hole, arc or line to add an arrow to the selected callout. "
+    "Esc or right-click cancels."
+)
+ANNOT_NEED_SELECTION = "Select a callout first."
+ANNOT_NO_TARGET = "Nothing to point at there. Click a hole, arc, line or point."
+ANNOT_ARROW_EXISTS = "That feature already has an arrow in this callout."
+ANNOT_ADD_ALL_NONE = "No more holes of that diameter to add."
+ANNOT_ADD_ALL_DONE = "Added {n} arrow(s)."
+ANNOT_ORPHANS = "{n} annotation arrow(s) point at geometry that no longer exists."
+ANNOT_NEED_FILE = "Open a DXF before annotating."
+# sidecar
+ANNOT_SIDECAR_REFUSED = (
+    "Annotation file not loaded ({reason}). It was not changed and "
+    "annotations will not be saved for this drawing."
+)
+ANNOT_SIDECAR_WARN = "Annotation file: {warnings}"
+ANNOT_SAVE_FAILED = "Could not save annotations ({reason}). Continuing in memory."
+ANNOT_SAVE_BLOCKED = (
+    "Annotations not saved: the existing annotation file could not be read."
+)
+# PDF (A2b wires the dialog; strings are pinned here)
+PDF_MISSING = "PDF support (reportlab) is not installed. Run: pip install -r requirements.txt"
+PDF_WRITTEN = "PDF written: {path}"
+PDF_WRITTEN_WARNINGS = "PDF written: {path}  Warnings: {warnings}"

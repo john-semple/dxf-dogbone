@@ -78,6 +78,9 @@ class Viewer:
         self._on_status = on_status
         self._pan_from: tuple[float, float] | None = None
         self.fold_eids: set[str] = set()  # M5b: designated folds (draw-time color)
+        # ADR-037f: overlay painters run at the end of every redraw() so
+        # annotations survive programmatic redraws and wheel zoom.
+        self._overlay_painters: list = []
 
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_drag)
@@ -142,6 +145,18 @@ class Viewer:
                                   anchor="w", fill=TEXT_FG,
                                   font=theme_font(9))
             self._register(e.eid, item)
+
+        for painter in list(self._overlay_painters):
+            painter(self)
+
+    def add_overlay_painter(self, painter) -> None:
+        """Register ``painter(viewer)``; called at the end of ``redraw()``."""
+        if painter not in self._overlay_painters:
+            self._overlay_painters.append(painter)
+
+    def remove_overlay_painter(self, painter) -> None:
+        if painter in self._overlay_painters:
+            self._overlay_painters.remove(painter)
 
     def _create(self, e: Entity, t: ViewTransform) -> int | None:
         c = self.canvas
