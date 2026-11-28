@@ -55,6 +55,7 @@ _SEQS = (
     "<Shift-ButtonPress-1>", "<Shift-B1-Motion>", "<Shift-ButtonRelease-1>",
     "<ButtonPress-2>", "<B2-Motion>", "<ButtonRelease-2>",
     "<Button-3>", "<Return>", "<Escape>",
+    "<Double-ButtonPress-1>",
 )
 
 
@@ -294,6 +295,7 @@ class AnnotatePanel(ttk.Frame):
             "<Button-3>": self._on_right,
             "<Return>": self._on_consume,
             "<Escape>": "",       # blanked: Esc reaches the root binding once
+            "<Double-ButtonPress-1>": self._on_double,
         }
         assert set(handlers) == set(_SEQS)
         for seq, handler in handlers.items():
@@ -323,6 +325,17 @@ class AnnotatePanel(ttk.Frame):
         self._pan_from = None
         self._shift = bool(ev.state & 0x1)
         self._claimed = self.fsm.press(self._world(ev), shift=self._shift)
+
+    def _on_double(self, ev) -> None:
+        """Double-click on a note = edit it (caret into the panel text box).
+        Anywhere else (or with Shift) it behaves exactly like a second press."""
+        if not (ev.state & 0x1) and self.fsm.edit_note_at(self._world(ev)):
+            self._press = None
+            self._pan_from = None
+            self._claimed = False
+            self._moved = False
+            return
+        self._on_press(ev)
 
     def _on_motion(self, ev) -> None:
         if self._press is None:

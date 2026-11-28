@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Callable, Protocol, Sequence
 
-from annotate.autotext import autotext
+from annotate.autotext import apply_inch_alts, autotext
 from annotate.hit import hit_test
 from annotate.model import PALETTE_SIZE, AnnotationHistory, AnnotationSet, Arrow, Callout
 from annotate.resolve import (
@@ -408,6 +408,22 @@ class AnnotateFSM:
         self.select(hit.cid, hit.arrow_index)  # leader: select only
         return True
 
+    def edit_note_at(self, p: Pt) -> bool:
+        """Double-click: if ``p`` is on a note body, select that callout and put
+        the caret in the panel text widget. Returns True when it did (the shell
+        then swallows the click); any other hit/miss is left to the normal path."""
+        if not self.on or self.armed is not None:
+            return False
+        hit = hit_test(
+            self.aset, self._prims, p, self.ports.eps_hit(), self.text_h(),
+            self.ports.width_fn, selected_cid=self.selected_cid)
+        if hit is None or hit.kind != "note":
+            return False
+        self._drag = None
+        self.select(hit.cid)
+        self.ports.focus_note_text()
+        return True
+
     def drag(self, p: Pt) -> None:
         """B1 motion past the shell's 5 px threshold. One push per gesture."""
         d = self._drag
@@ -698,7 +714,11 @@ class AnnotateFSM:
         self._begin_edit()
         self.aset.show_inch = flag
         for i, co in enumerate(self.aset.callouts):
-            self.aset.callouts[i] = self._regen(co)
+            if co.text_auto:
+                self.aset.callouts[i] = self._regen(co)
+            else:
+                # hand-edited note: only our own marked-number alternates change
+                self.aset.callouts[i] = replace(co, text=apply_inch_alts(co.text, flag))
         self._commit()
         self.ports.selection_changed()
 

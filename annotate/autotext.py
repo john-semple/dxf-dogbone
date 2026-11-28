@@ -4,6 +4,7 @@ geometry only. All formats are pinned by tests/test_annotate_autotext.py.
 """
 from __future__ import annotations
 
+import re
 from typing import Iterable, Sequence
 
 from annotate.model import Callout
@@ -124,6 +125,39 @@ def autotext(
     if callout.kind == "line":
         return callout.text if callout.text.strip() else LINE_PRESETS[0]
     return callout.text
+
+
+# --- inch alternates on HAND-EDITED text (additive helper, CONTRACTS section 6) ---
+# Only "marked" numbers are converted: Ø<n>, R<n> (optionally followed by mm) and
+# <n>mm / <n> mm. Bare numbers, counts (4X) and angles (90°) are never touched.
+_NUM = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_ALT_RE = re.compile(r' \((?:\u00d8|R)?-?\d*\.\d+"\)')
+_MARKED_RE = re.compile(
+    rf"(?P<dia>\u00d8)(?P<dn>{_NUM})(?P<dmm>\s?mm\b)?"
+    rf"|(?<![A-Za-z])(?P<rad>R)(?P<rn>{_NUM})(?P<rmm>\s?mm\b)?"
+    rf"|(?<![\w.])(?P<mn>{_NUM})(?P<mmm>\s?mm\b)"
+)
+
+
+def apply_inch_alts(text: str, show_inch: bool) -> str:
+    """Add (``show_inch``) or strip our ``(Ø.250")``-style alternates on a
+    manually edited note. Always strips first, so it is idempotent and refreshes
+    alternates whose number the user changed. ``Ø6.35`` -> ``Ø6.35 (Ø.250")``,
+    ``R3.175`` -> ``R3.175 (R.125")``, ``6.35mm`` -> ``6.35mm (.250")``."""
+    base = _ALT_RE.sub("", text)
+    if not show_inch:
+        return base
+
+    def alt(m: re.Match[str]) -> str:
+        if m.group("dia"):
+            val, prefix = m.group("dn"), "\u00d8"
+        elif m.group("rad"):
+            val, prefix = m.group("rn"), "R"
+        else:
+            val, prefix = m.group("mn"), ""
+        return f'{m.group(0)} ({prefix}{fmt_in(float(val))}")'
+
+    return _MARKED_RE.sub(alt, base)
 
 
 _SANITIZE_MAP = {

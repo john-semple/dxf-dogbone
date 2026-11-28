@@ -583,3 +583,33 @@ def test_fsm_line_arrow_survives_apply_dogbone_and_undo_same_t():
     assert same_target(
         fsm.layout()[0].arrows[0].rt,
         type(fsm.layout()[0].arrows[0].rt)(True, "line", fsm.layout()[0].arrows[0].rt.geom))
+
+
+def test_fsm_inch_toggle_converts_hand_edited_marked_numbers_only():
+    fsm, _ = make()
+    click_add(fsm, C1)
+    fsm.edit_text("\u00d86 THRU\nSLOT R3.175 x 3 DEEP 90\u00b0")
+    fsm.end_bursts()
+    assert fsm.selected().text_auto is False
+    d0 = depth(fsm)
+    fsm.set_show_inch(True)
+    assert fsm.selected().text == (
+        '\u00d86 (\u00d8.236") THRU\nSLOT R3.175 (R.125") x 3 DEEP 90\u00b0')
+    assert fsm.selected().text_auto is False and depth(fsm) == d0 + 1
+    fsm.set_show_inch(False)
+    assert fsm.selected().text == "\u00d86 THRU\nSLOT R3.175 x 3 DEEP 90\u00b0"
+    assert fsm.undo()
+    assert fsm.selected().text.count('"') == 2
+
+
+def test_fsm_edit_note_at_selects_and_focuses_only_on_note_body():
+    fsm, ports = make()
+    co = click_add(fsm, C1)
+    fsm.select(None)
+    f0 = ports.focus_calls
+    assert fsm.edit_note_at(EMPTY) is False and ports.focus_calls == f0
+    assert fsm.edit_note_at(note_centre(fsm, co.cid)) is True
+    assert fsm.selected_cid == co.cid and ports.focus_calls == f0 + 1
+    assert depth(fsm) == 1                       # selecting/focusing is not an edit
+    fsm.arm_note()
+    assert fsm.edit_note_at(note_centre(fsm, co.cid)) is False   # armed clicks bypass

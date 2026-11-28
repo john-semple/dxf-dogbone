@@ -387,6 +387,7 @@ MM_PER_IN = 25.4; SYMBOLS; LINE_PRESETS
 def fmt_mm(v) -> str; def fmt_in(v_mm) -> str; def hole_text(diameters_mm, *, show_inch, eps=EPS_COINCIDE) -> str
 def arc_text(r_mm, *, show_inch) -> str; def autotext(callout, resolved, *, show_inch, eps=EPS_COINCIDE) -> str
 def sanitize_winansi(text) -> (clean, n)
+def apply_inch_alts(text, show_inch) -> str   # (A2a addition) inch alternates on HAND-EDITED text: marked numbers only (Ø<n>, R<n>, <n>mm); idempotent, strips when off
 
 # annotate/sidecar.py  (stdlib json)
 class SidecarError(Exception); @dataclass class SidecarResult: aset: AnnotationSet; warnings: list[str]

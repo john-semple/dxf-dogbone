@@ -147,3 +147,33 @@ def test_annotate_sanitize_winansi_table(raw, clean, n):
     got, count = sanitize_winansi(raw)
     assert (got, count) == (clean, n)
     got.encode("cp1252")  # always encodable afterwards
+
+
+# ---- inch alternates on hand-edited text (apply_inch_alts) ----
+def test_annotate_apply_inch_alts_marked_numbers_only():
+    from annotate.autotext import apply_inch_alts
+
+    D = "\u00d8"
+    assert apply_inch_alts(f"{D}6.35 THRU", True) == f'{D}6.35 ({D}.250") THRU'
+    assert apply_inch_alts("R3.175", True) == 'R3.175 (R.125")'
+    assert apply_inch_alts("DEPTH 6.35mm", True) == 'DEPTH 6.35mm (.250")'
+    assert apply_inch_alts("DEPTH 12.7 mm", True) == 'DEPTH 12.7 mm (.500")'
+    # counts, angles, bare numbers, words containing R are untouched
+    for s in ("4X 90\u00b0 x 3 DEEP", "DEBURR 3", "CHAMFER 2 x 45\u00b0", "#2"):
+        assert apply_inch_alts(s, True) == s
+
+
+def test_annotate_apply_inch_alts_idempotent_and_reversible():
+    from annotate.autotext import apply_inch_alts
+
+    D = "\u00d8"
+    src = f"2X {D}8 THRU\nR3.175 and 6.35mm"
+    on = apply_inch_alts(src, True)
+    assert on.count('"') == 3
+    assert apply_inch_alts(on, True) == on          # idempotent
+    assert apply_inch_alts(on, False) == src        # exact round trip
+    assert apply_inch_alts(src, False) == src
+    # a changed number refreshes its alternate
+    assert apply_inch_alts(on.replace(f"{D}8 ", f"{D}9 "), True).count(f'{D}.354"') == 1
+    # auto-text's own alternates strip cleanly too
+    assert apply_inch_alts(f'{D}6.35 THRU ({D}.250")', False) == f"{D}6.35 THRU"

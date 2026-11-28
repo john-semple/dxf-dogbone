@@ -354,7 +354,7 @@ def test_annotate_bindings_replaced_then_restored_and_modes_are_isolated(app, tm
         "<ButtonPress-1>", "<B1-Motion>", "<ButtonRelease-1>",
         "<Shift-ButtonPress-1>", "<Shift-B1-Motion>", "<Shift-ButtonRelease-1>",
         "<ButtonPress-2>", "<B2-Motion>", "<ButtonRelease-2>",
-        "<Button-3>", "<Return>", "<Escape>"}
+        "<Button-3>", "<Return>", "<Escape>", "<Double-ButtonPress-1>"}
     before = {s: c.bind(s) for s in _SEQS}
     enter(app)
     during = {s: c.bind(s) for s in _SEQS}
@@ -738,3 +738,35 @@ def test_annotate_edits_never_touch_the_model(app, tmp_path):
     app.annotate_panel.toggle_mode()
     assert before == (len(app.model.state.primitives), len(app.workflow.stack),
                       set(app.model.state.fold_eids))
+
+
+def test_annotate_double_click_note_focuses_text_box_and_leaves_state(app, tmp_path):
+    open_copy(app, tmp_path)
+    enter(app)
+    f = fsm(app)
+    panel = app.annotate_panel
+    click(app, rim(circles(app)[0]))
+    cid = f.selected_cid
+    box = f.layout()[0].box
+    inside = Pt(box[0] + 0.5 * (box[2] - box[0]), box[1] + 0.5 * (box[3] - box[1]))
+    f.select(None)
+    app.viewer.canvas.focus_force()
+    app.root.update()
+    depth0, pos0 = len(f.history._undo), f.aset.callouts[0].note_pos
+    gen(app, "<ButtonPress-1>", p=inside)      # Tk synthesises the Double from two quick clicks
+    gen(app, "<ButtonRelease-1>", p=inside)
+    gen(app, "<ButtonPress-1>", p=inside)
+    gen(app, "<ButtonRelease-1>", p=inside)
+    app.root.update()
+    assert f.selected_cid == cid
+    assert panel.focus_get() is panel.text
+    assert len(f.history._undo) == depth0 and f.aset.callouts[0].note_pos == pos0
+    assert panel._press is None and panel._claimed is False
+    # double-click on empty canvas behaves like a plain second press (no crash, no edit)
+    n = len(f.aset.callouts)
+    gen(app, "<ButtonPress-1>", xy=(20, 20))
+    gen(app, "<ButtonRelease-1>", xy=(20, 20))
+    gen(app, "<ButtonPress-1>", xy=(20, 20))
+    gen(app, "<ButtonRelease-1>", xy=(20, 20))
+    app.root.update()
+    assert len(f.aset.callouts) == n and f.selected_cid is None
