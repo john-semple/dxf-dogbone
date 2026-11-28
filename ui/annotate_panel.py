@@ -26,7 +26,8 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 from annotate.autotext import LINE_PRESETS
-from annotate.model import PALETTE_SIZE
+from annotate.letters import FONT_SCALE
+from annotate.model import PALETTE_SIZE, TAG_MAX_LEN
 from annotate.resolve import geometry_bbox, text_height
 from geometry.entities import Arc, Circ, Entity, PointEnt, Pt, Seg
 from rules.filters import eps_pick_from_scale
@@ -111,6 +112,33 @@ class AnnotatePanel(ttk.Frame):
         self.text.pack(fill=tk.X, pady=(2, 0))
         self.text.bind("<<Modified>>", self._on_text_modified)
         self.text.bind("<FocusOut>", self._on_text_focus_out)
+
+        # Letters mode (ADR-040): per-callout style radios + custom tag + convenience button
+        ttk.Label(body, text=msg.ANNOT_STYLE_LABEL, style="TLabel").pack(
+            anchor="w", pady=(8, 0))
+        srow = ttk.Frame(body, style="TFrame")
+        srow.pack(anchor="w", pady=(2, 0))
+        self.style_var = tk.StringVar(master=self, value="arrow")
+        self.style_radios: dict[str, ttk.Radiobutton] = {}
+        for val, label in (("arrow", msg.ANNOT_STYLE_ARROWS), ("letters", msg.ANNOT_STYLE_LETTERS)):
+            rb = ttk.Radiobutton(srow, text=label, value=val, variable=self.style_var,
+                                 command=self._on_style, takefocus=False, state="disabled")
+            rb.pack(side=tk.LEFT, padx=(0, 10))
+            self.style_radios[val] = rb
+        trow = ttk.Frame(body, style="TFrame")
+        trow.pack(anchor="w", pady=(4, 0))
+        ttk.Label(trow, text=msg.ANNOT_TAG_LABEL, style="TLabel").pack(side=tk.LEFT, padx=(0, 4))
+        self.tag_var = tk.StringVar(master=self, value="")
+        self.tag_entry = ttk.Entry(
+            trow, width=5, textvariable=self.tag_var, validate="key",
+            validatecommand=(self.register(self._validate_tag), "%P"), state="disabled")
+        self.tag_entry.pack(side=tk.LEFT)
+        self.tag_entry.bind("<Return>", self._on_tag_commit)
+        self.tag_entry.bind("<FocusOut>", self._on_tag_commit)
+        self._tag_cid: str | None = None
+        self.letters_all_btn = ttk.Button(body, text=msg.ANNOT_LETTERS_ALL, takefocus=False,
+                                          command=self._on_letters_all, state="disabled")
+        self.letters_all_btn.pack(fill=tk.X, pady=(6, 0))
 
         ttk.Label(body, text=msg.ANNOT_PRESET_LABEL, style="TLabel").pack(
             anchor="w", pady=(8, 0))
@@ -282,7 +310,7 @@ class AnnotatePanel(ttk.Frame):
 
     def _text_has_focus(self) -> bool:
         try:
-            return self.focus_get() is self.text
+            return self.focus_get() in (self.text, self.tag_entry)
         except (KeyError, tk.TclError):
             return False
 
@@ -328,6 +356,7 @@ class AnnotatePanel(ttk.Frame):
         return self.viewer.transform.to_world(ev.x, ev.y)
 
     def _on_press(self, ev) -> None:
+        self._on_tag_commit()  # synchronous: before focus moves or the selection changes
         self.viewer.canvas.focus_set()  # takes focus off the Text: FocusOut ends a burst
         self._press = (float(ev.x), float(ev.y))
         self._moved = False
@@ -416,6 +445,25 @@ class AnnotatePanel(ttk.Frame):
     def _on_text_focus_out(self, _ev=None) -> None:
         self.fsm.end_bursts()
 
+    @staticmethod
+    def _validate_tag(proposed: str) -> bool:
+        return len(proposed) <= TAG_MAX_LEN
+
+    def _on_style(self) -> None:
+        if self._loading:
+            return
+        self.fsm.set_style(self.style_var.get())
+
+    def _on_tag_commit(self, _ev=None) -> None:
+        """Entry Return / FocusOut / canvas press: commit for the callout the
+        entry was loaded for (one push; no-op when unchanged)."""
+        if self._loading or self._tag_cid is None:
+            return
+        self.fsm.set_tag(self.tag_var.get(), cid=self._tag_cid)
+
+    def _on_letters_all(self) -> None:
+        self.fsm.letters_for_all()
+
     def _on_swatch(self, idx: int) -> None:
         self.fsm.set_color(idx)
 
@@ -459,6 +507,15 @@ class AnnotatePanel(ttk.Frame):
                     else COLORS["bg"]))
             self.scale.set(self.fsm.aset.text_scale)
             self.inch_var.set(self.fsm.aset.show_inch)
+            letters = co is not None and co.style == "letters"
+            self.style_var.set(co.style if co is not None else "arrow")
+            for rb in self.style_radios.values():
+                rb.configure(state="normal" if self.fsm.can_set_style else "disabled")
+            self._tag_cid = co.cid if letters and co is not None else None
+            self.tag_var.set(co.tag or "" if letters and co is not None else "")
+            self.tag_entry.configure(state="normal" if self.fsm.can_set_tag else "disabled")
+            self.letters_all_btn.configure(
+                state="normal" if self.fsm.can_letters_all else "disabled")
         finally:
             self._loading = False
         self._refresh_chrome()
@@ -542,9 +599,9 @@ class AnnotatePanel(ttk.Frame):
         if v.selected and on:
             c.create_rectangle(sx0 - 3, sy0 - 3, sx1 + 3, sy1 + 3, outline=sel_col,
                                width=2, tags=tag)
-        # leaders (under the box so the box edge stays clean)
+        # leaders (under the box so the box edge stays clean); none in letters mode
         for av in v.arrows:
-            if av.tip is None or av.start is None:
+            if v.letters or av.tip is None or av.start is None:
                 continue
             lc = ghost if av.orphan else col
             dash = (4, 3) if av.orphan else None
@@ -558,9 +615,11 @@ class AnnotatePanel(ttk.Frame):
                 continue
             lx, ly = t.to_screen(Pt(x0 + 0.3 * h, y1 - 0.3 * h - i * 1.25 * h))
             c.create_text(lx, ly, text=line, anchor="nw", fill=col, font=font, tags=tag)
-        c.create_text(sx0, sy0 - 1, text=f"#{v.ordinal}", anchor="sw", fill=col,
+        c.create_text(sx0, sy0 - 1, text=v.label, anchor="sw", fill=col,
                       font=self._font(max(FONT_PX_MIN, round(0.85 * px)), True), tags=tag)
-        if on and v.selected:
+        if v.letters:
+            self._paint_letters(v, col, ghost, sel_col, px, t, on)
+        elif on and v.selected:
             for av in v.arrows:
                 if av.tip is None:
                     continue
@@ -571,6 +630,27 @@ class AnnotatePanel(ttk.Frame):
                     fill=sel_col if av.selected else col,
                     outline=sel_col if av.selected else COLORS["canvas_bg"],
                     width=2, tags=tag)
+
+    def _paint_letters(self, v: CalloutView, col: str, ghost: str, sel_col: str,
+                       px: int, t, on: bool) -> None:
+        """Letters mode (ADR-040): the label on each target, in the callout
+        colour (grey for an orphan); the selected callout gets a frame round each
+        letter (the selectable item) and the selected target a stronger one."""
+        c = self.viewer.canvas
+        font = self._font(max(FONT_PX_MIN, round(FONT_SCALE * px)), True)
+        hw = max(7.0, 0.36 * px * len(v.label) + 4.0)
+        hh = max(7.0, 0.62 * px)
+        for av in v.arrows:
+            if av.letter is None:
+                continue
+            x, y = t.to_screen(av.letter)
+            c.create_text(x, y, text=v.label, anchor="center",
+                          fill=ghost if av.orphan else col, font=font, tags=(ANNOT_TAG,))
+            if on and v.selected:
+                c.create_rectangle(
+                    x - hw, y - hh, x + hw, y + hh,
+                    outline=sel_col if av.selected else col,
+                    width=2 if av.selected else 1, tags=(ANNOT_TAG,))
 
     def _paint_leader(self, a: Pt, b: Pt, color: str, dash, h: float,
                       scale: float, t) -> None:

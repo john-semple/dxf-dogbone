@@ -15,7 +15,7 @@ from __future__ import annotations
 import io
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 
 from annotate.autotext import sanitize_winansi
+from annotate.letters import FONT_SCALE, callout_labels, is_letters, letter_position
 from annotate.model import AnnotationSet, Callout
 from annotate.resolve import (
     ResolvedTarget,
@@ -171,6 +172,8 @@ class _Item:
     box: tuple[float, float, float, float]
     color: tuple[float, float, float]
     tips: list[tuple[ResolvedTarget, Pt]]  # resolved arrows only
+    label: str = ""  # key label: "#n" (arrow) or the letter / tag (ADR-040)
+    letters: list[Pt] = field(default_factory=list)  # letters mode: label centres (resolved only)
 
 
 def _bbox_union(box: list[float] | None, x0: float, y0: float, x1: float, y1: float) -> list[float]:
@@ -238,24 +241,29 @@ def export_pdf(
     # ---- callouts -> items (list order gives the ordinal tag) ----
     items: list[_Item] = []
     n_empty = n_orphans = 0
+    labels = callout_labels(aset.callouts)  # over the FULL list (ordinals / letters keep list order)
     for idx, co in enumerate(aset.callouts):
         if not co.text.strip():
             n_empty += 1
             continue
         clean, k = sanitize_winansi(co.text)
         sanitized += k
-        shown = Callout(co.cid, co.kind, clean, co.text_auto, co.note_pos, co.color_idx, co.arrows)
+        shown = replace(co, text=clean)
         box = note_box(shown, h, width_fn)
         centre = Pt((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
         tips: list[tuple[ResolvedTarget, Pt]] = []
+        spots: list[Pt] = []
         for a in co.arrows:
             rt = resolve_arrow(prims, a)
             if not rt.ok:
                 n_orphans += 1
                 continue
-            tips.append((rt, anchor_point(rt, a.anchor, centre)))
+            if is_letters(co):
+                spots.append(letter_position(rt, centre, h))
+            tips.append((rt, anchor_point(rt, a.anchor, centre)))  # letters: highlight only
         items.append(
-            _Item(idx + 1, shown, clean, box, PRINT_PALETTE[co.color_idx % len(PRINT_PALETTE)], tips)
+            _Item(idx + 1, shown, clean, box, PRINT_PALETTE[co.color_idx % len(PRINT_PALETTE)], tips,
+                  labels[idx], spots)
         )
     if n_orphans:
         warnings.append(f"{n_orphans} orphan arrow(s) (target no longer in the drawing) omitted from the PDF")
@@ -281,6 +289,12 @@ def export_pdf(
         cb = _bbox_union(cb, e.p.x, e.p.y - 1.25 * MTEXT_CHAR_H * len(lines), e.p.x + wd, e.p.y)
     for it in items:
         cb = _bbox_union(cb, it.box[0], it.box[1], it.box[2], it.box[3] + 1.3 * h)  # + #n tag
+        if is_letters(it.callout):
+            half = 0.35 * FONT_SCALE * h * max(1, len(it.label))
+            for sp in it.letters:
+                cb = _bbox_union(cb, sp.x - half, sp.y - 0.6 * FONT_SCALE * h,
+                                 sp.x + half, sp.y + 0.6 * FONT_SCALE * h)
+            continue
         for _rt, tip in it.tips:
             cb = _bbox_union(cb, tip.x, tip.y, tip.x, tip.y)
     assert cb is not None
@@ -362,7 +376,7 @@ def export_pdf(
                 c.setLineWidth(W_RING / s)
                 c.circle(geom.p.x, geom.p.y, 1.2 / s, stroke=1, fill=0)
         c.setLineWidth(W_LEADER / s)
-        for _rt, tip in it.tips:
+        for _rt, tip in ([] if is_letters(it.callout) else it.tips):  # letters: no leader/arrowhead
             start = box_edge_point(it.box, tip)
             dx, dy = tip.x - start.x, tip.y - start.y
             dist = math.hypot(dx, dy)
@@ -389,7 +403,11 @@ def export_pdf(
             centre_y = y1 - 0.3 * h - 1.25 * h * (i + 0.5)
             c.drawString(x0 + 0.3 * h, centre_y - 0.35 * h, line)
         c.setFont(FONT_BOLD, 0.85 * h)
-        c.drawString(x0, y1 + 0.2 * h, f"#{it.ordinal}")
+        c.drawString(x0, y1 + 0.2 * h, it.label)
+        if it.letters:
+            c.setFont(FONT_BOLD, FONT_SCALE * h)
+            for sp in it.letters:
+                c.drawCentredString(sp.x, sp.y - 0.35 * FONT_SCALE * h, it.label)
     c.restoreState()
 
     # ---- legend strip ----
@@ -423,7 +441,7 @@ def export_pdf(
             c.rect(cx + 1.5, cy - 0.3, 3.0, 3.0, stroke=0, fill=1)
             c.setFillColorRGB(0, 0, 0)
             c.setFont(FONT_BOLD, LEGEND_FONT_MM)
-            tag = f"#{it.ordinal}"
+            tag = it.label
             c.drawString(cx + 5.5, cy, tag)
             tag_w = _w(tag, LEGEND_FONT_MM, FONT_BOLD)
             avail = cell_w - 5.5 - tag_w - 1.5 - 1.0

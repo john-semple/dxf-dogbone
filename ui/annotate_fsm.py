@@ -28,7 +28,15 @@ from typing import Callable, Protocol, Sequence
 
 from annotate.autotext import apply_inch_alts, autotext
 from annotate.hit import hit_test
-from annotate.model import PALETTE_SIZE, AnnotationHistory, AnnotationSet, Arrow, Callout
+from annotate.letters import callout_labels, is_letters, letter_spot, valid_tag
+from annotate.model import (
+    CALLOUT_STYLES,
+    PALETTE_SIZE,
+    AnnotationHistory,
+    AnnotationSet,
+    Arrow,
+    Callout,
+)
 from annotate.resolve import (
     ResolvedTarget,
     anchor_param_from_point,
@@ -94,6 +102,7 @@ class ArrowView:
     start: Pt | None          # leader start on the note-box edge
     orphan: bool
     selected: bool
+    letter: Pt | None = None  # letters mode (ADR-040): label centre; ``start`` is None there
 
 
 @dataclass(frozen=True)
@@ -103,6 +112,8 @@ class CalloutView:
     box: Box
     arrows: tuple[ArrowView, ...]
     selected: bool
+    label: str = ""           # key label: "#n" (arrow) or the letter / custom tag (ADR-040)
+    letters: bool = False
 
 
 def same_target(a: ResolvedTarget, b: ResolvedTarget) -> bool:
@@ -221,7 +232,9 @@ class AnnotateFSM:
         h = self.text_h()
         wf = self.ports.width_fn
         out: list[CalloutView] = []
+        labels = callout_labels(self.aset.callouts)
         for n, co in enumerate(self.aset.callouts):
+            letters = is_letters(co)
             box = note_box(co, h, wf)
             centre = Pt((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
             views: list[ArrowView] = []
@@ -231,11 +244,14 @@ class AnnotateFSM:
                     tip: Pt | None = anchor_point(rt, a.anchor, centre)
                 else:
                     tip = a.hint
-                start = box_edge_point(box, tip) if tip is not None else None
+                start = box_edge_point(box, tip) if tip is not None and not letters else None
+                spot = letter_spot(rt, a, centre, h) if letters else None
                 views.append(ArrowView(
                     i, rt, tip, start, not rt.ok,
-                    selected=(co.cid == self.selected_cid and i == self.selected_arrow)))
-            out.append(CalloutView(co, n + 1, box, tuple(views), co.cid == self.selected_cid))
+                    selected=(co.cid == self.selected_cid and i == self.selected_arrow),
+                    letter=spot))
+            out.append(CalloutView(co, n + 1, box, tuple(views), co.cid == self.selected_cid,
+                                   labels[n], letters))
         return out
 
     def orphan_count(self) -> int:
@@ -346,6 +362,8 @@ class AnnotateFSM:
             return False
         if not (0 <= self.selected_arrow < len(co.arrows)):
             return False
+        if is_letters(co):
+            return False  # no pins in letters mode (ADR-040)
         return co.arrows[self.selected_arrow].anchor is not None
 
     @property
@@ -397,6 +415,9 @@ class AnnotateFSM:
             return False
         if hit.kind == "handle":
             self.select(hit.cid, hit.arrow_index)
+            hco = self.selected()
+            if hco is not None and is_letters(hco):
+                return True  # a letter selects its target; it never slides (ADR-040)
             self._drag = _Drag("handle", hit.cid, hit.arrow_index)
             return True
         if hit.kind == "note":
@@ -435,6 +456,8 @@ class AnnotateFSM:
             return
         co = self.aset.callouts[i]
         if d.kind == "handle":
+            if is_letters(co):
+                return
             if d.arrow_index is None or d.arrow_index >= len(co.arrows):
                 return
             arrow = co.arrows[d.arrow_index]
@@ -639,6 +662,71 @@ class AnnotateFSM:
         self.aset.callouts[self._index(co.cid)] = replace(co, arrows=tuple(arrows))
         self._commit()
         return True
+
+    # ------------------------------------------------- letters mode (ADR-040)
+    @property
+    def can_set_style(self) -> bool:
+        return self.on and self.selected() is not None
+
+    @property
+    def can_set_tag(self) -> bool:
+        co = self.selected()
+        return self.on and co is not None and is_letters(co)
+
+    @property
+    def can_letters_all(self) -> bool:
+        return self.on and any(not is_letters(c) for c in self.aset.callouts)
+
+    def set_style(self, style: str) -> bool:
+        """Show the SELECTED callout as arrows or letters. One push. Text,
+        ``text_auto``, ``kind`` and every arrow anchor are untouched."""
+        co = self.selected()
+        if not self.on or co is None or style not in CALLOUT_STYLES or co.style == style:
+            return False
+        self._begin_edit()
+        self._set(co.cid, style=style)
+        self._commit()
+        self.ports.selection_changed()
+        return True
+
+    def set_tag(self, tag: str | None, cid: str | None = None) -> bool:
+        """Custom letters label ("" / None = auto). Letters-mode callouts only.
+        One push; ``cid`` lets the panel commit for the callout the entry was
+        loaded for (focus-out can arrive after the selection moved)."""
+        i = self._index(cid if cid is not None else self.selected_cid)
+        if not self.on or i is None:
+            return False
+        co = self.aset.callouts[i]
+        if not is_letters(co):
+            return False
+        new = None if tag is None or tag == "" else tag
+        if new is not None and not valid_tag(new):
+            self.ports.status(msg.ANNOT_TAG_INVALID)
+            return False
+        if new == co.tag:
+            return False
+        self._begin_edit()
+        self._set(co.cid, tag=new)
+        self._commit()
+        self.ports.selection_changed()
+        return True
+
+    def letters_for_all(self) -> int:
+        """Convert every arrow-mode callout to letters (one push). Never changes
+        text / ``text_auto`` / ``kind``. Returns how many were converted."""
+        if not self.on:
+            return 0
+        todo = [c.cid for c in self.aset.callouts if not is_letters(c)]
+        if not todo:
+            self.ports.status(msg.ANNOT_LETTERS_ALL_NONE)
+            return 0
+        self._begin_edit()
+        for cid in todo:
+            self._set(cid, style="letters")
+        self._commit()
+        self.ports.selection_changed()
+        self.ports.status(msg.ANNOT_LETTERS_ALL_DONE.format(n=len(todo)))
+        return len(todo)
 
     # ------------------------------------------------------- panel edits
     def edit_text(self, text: str) -> None:

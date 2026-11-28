@@ -7,6 +7,7 @@ import math
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
+from annotate.letters import hit_radius, is_letters, letter_spot
 from annotate.model import AnnotationSet, Arrow, Callout
 from annotate.resolve import (
     ResolvedTarget,
@@ -58,6 +59,11 @@ def hit_test(
 
     Later callouts are drawn on top, so ties between callouts go to the later
     one. A handle's grab radius is ``max(eps_world, 0.45 * text_h)``.
+
+    Letters mode (ADR-040): there are no arrowheads and no leaders; the item at
+    each target is its LETTER (``Hit("handle", cid, arrow_index)``, selected
+    callout only, radius ``max(eps_world, 0.7 * text_h)``). Letters-mode
+    callouts contribute no leader hits.
     """
     handle_r = max(eps_world, 0.45 * text_h)
 
@@ -65,7 +71,10 @@ def hit_test(
     for c in aset.callouts:
         box = note_box(c, text_h, width_fn)
         centre = Pt((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
-        tips = [arrow_tip(resolve_arrow(primitives, a), a, centre) for a in c.arrows]
+        if is_letters(c):
+            tips = [letter_spot(resolve_arrow(primitives, a), a, centre, text_h) for a in c.arrows]
+        else:
+            tips = [arrow_tip(resolve_arrow(primitives, a), a, centre) for a in c.arrows]
         laid.append((c, box, tips))
 
     # 1. handles — selected callout only
@@ -74,11 +83,12 @@ def hit_test(
             if c.cid != selected_cid:
                 continue
             best: tuple[float, int] | None = None
+            r = hit_radius(text_h, eps_world) if is_letters(c) else handle_r
             for i, tip in enumerate(tips):
                 if tip is None:
                     continue
                 d = math.hypot(p_world.x - tip.x, p_world.y - tip.y)
-                if d <= handle_r and (best is None or d < best[0]):
+                if d <= r and (best is None or d < best[0]):
                     best = (d, i)
             if best is not None:
                 return Hit("handle", c.cid, best[1])
@@ -91,6 +101,8 @@ def hit_test(
     # 3. leaders: nearest within eps_world (later callout wins ties)
     best_leader: tuple[float, str, int] | None = None
     for c, box, tips in laid:
+        if is_letters(c):
+            continue
         for i, tip in enumerate(tips):
             if tip is None:
                 continue

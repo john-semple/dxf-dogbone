@@ -1,6 +1,6 @@
 # Brief — Machining Annotations (callouts) + PDF export
 
-> **Status: Planned (2026-11-27), v3** — not implemented.
+> **Status: v4 (2026-11-27)** — A1/A2a/A2b implemented; **Letters mode (ADR-040)** added, see "Letters mode (v4, ADR-040)" at the end (newest wins on conflict).
 > v1: user Q&A. v2: first independent review (ADR-038) + toolbar UI idea. **v3: second independent review (ADR-039)** — A2 split into A2a/A2b, toolbar view-compensation, PDF layout, validation, key/focus seams.
 > Authority: ADR-037, amended by ADR-038, amended by **ADR-039** (newest wins on conflict).
 > Session log (planning): `documentation/sessions/2026-11-27-ANNOTATE-plan.md`.
@@ -362,6 +362,16 @@ Export DXF ──► (annotations never consulted; dxf_io never imports annotate
 4. **Human checklist (user confirms):** toolbar appears/hides without the drawing moving; symbol buttons insert at the cursor; arrows land on clicked holes; notes drag smoothly; leader/note/target colours match; `#n` tags readable; colours readable on the dark canvas and on paper (try greyscale print); PDF layout matches the screen closely; legend and title block do not collide; Esc behaviour; annotations survive Apply dogbone / Undo / reopen; the dogboned DXF opened in the CAD viewer shows **no** annotations.
 
 ---
+
+## Letters mode (v4, ADR-040)
+
+Per-callout option for features that would otherwise need many arrows (folds, repeated holes): coloured highlight + a **letter** on each target, **no leader and no arrowhead**; the note box is the key.
+
+- **Model:** `Callout.style` (`"arrow"` default | `"letters"`) and `Callout.tag` (`None` = auto; else 1–3 chars, cp1252, no control chars). Sidecar still `version: 1`; both keys always written, optional on load, strictly validated.
+- **Labels:** auto `A…Z, AA, AB…` by position among letters-mode callouts (list order); `tag` overrides (duplicates OK); arrow callouts keep `#n`. The note box's corner tag and the PDF legend show the letter in letters mode. Note text is never altered.
+- **Geometry** (`annotate/letters.py`, screen + PDF identical, world units, `H`): circle → just outside the rim toward the note (+x if undefined); line → run midpoint + left normal × `1.0·H`; arc → arc midpoint radially outward; point → up-right. Orphan → drawn at `hint`, grey (PDF omits orphans as today). Pinned anchors are ignored but kept (switching back restores leaders). PDF content bbox includes the letters.
+- **Interaction:** panel "Show as: Arrows / Letters" radios + Tag entry (letters only, 3-char limit) + "Letters for all" button; each is one history push. Letters mode: no arrow handles; each letter is the selectable item (`Hit("handle", cid, arrow_index)`), Delete removes that target, Reset arrow disabled, no drag-sliding. Shift+click and "Add all holes" work in both styles.
+- **Out of scope:** pocket/region highlighting, dragging letters.
 
 ## Risks / notes
 

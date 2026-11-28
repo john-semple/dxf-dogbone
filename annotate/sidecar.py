@@ -13,8 +13,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from annotate.letters import valid_tag
 from annotate.model import (
     CALLOUT_KINDS,
+    CALLOUT_STYLES,
     PALETTE_SIZE,
     TARGET_KINDS,
     AnnotationSet,
@@ -75,6 +77,8 @@ def _to_json(aset: AnnotationSet, dxf_path: Path) -> dict:
                 "text_auto": c.text_auto,
                 "note_pos": [c.note_pos.x, c.note_pos.y],
                 "color_idx": c.color_idx,
+                "style": c.style,
+                "tag": c.tag,
                 "arrows": [
                     {
                         "target_eid": a.target_eid,
@@ -190,6 +194,12 @@ def _parse_callout(raw, index: int) -> Callout:
     arrows_raw = _need(raw, "arrows", where)
     if not isinstance(arrows_raw, list):
         raise SidecarError(f"{where}.arrows must be a list")
+    style = raw.get("style", "arrow")  # optional (ADR-040): missing -> default
+    if not isinstance(style, str) or style not in CALLOUT_STYLES:
+        raise SidecarError(f"{where}: unknown style {style!r}")
+    tag = raw.get("tag")  # optional: missing / null -> auto
+    if tag is not None and (not isinstance(tag, str) or not valid_tag(tag)):
+        raise SidecarError(f"{where}: invalid tag {tag!r} (1-3 printable WinAnsi characters)")
     return Callout(
         cid=_str(_need(raw, "cid", where), f"{where}.cid"),
         kind=kind,
@@ -198,6 +208,8 @@ def _parse_callout(raw, index: int) -> Callout:
         note_pos=_pt(_need(raw, "note_pos", where), f"{where}.note_pos"),
         color_idx=color_idx,
         arrows=tuple(_parse_arrow(a, f"{where}.arrows[{j}]") for j, a in enumerate(arrows_raw)),
+        style=style,
+        tag=tag,
     )
 
 

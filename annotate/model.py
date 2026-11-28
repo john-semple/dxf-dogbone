@@ -14,6 +14,8 @@ PALETTE_SIZE = 8
 
 CALLOUT_KINDS: tuple[str, ...] = ("hole", "arc", "line", "point", "free")
 TARGET_KINDS: tuple[str, ...] = ("circle", "arc", "line", "point")
+CALLOUT_STYLES: tuple[str, ...] = ("arrow", "letters")  # ADR-040
+TAG_MAX_LEN = 3
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,8 @@ class Callout:
     note_pos: Pt  # world; TOP-LEFT of the note box (Y-up)
     color_idx: int  # 0..PALETTE_SIZE-1
     arrows: tuple[Arrow, ...]
+    style: str = "arrow"  # ADR-040: "arrow" | "letters" (highlight + letter, no leader)
+    tag: str | None = None  # ADR-040: custom letters label (1-3 chars, cp1252); None = auto
 
 
 @dataclass

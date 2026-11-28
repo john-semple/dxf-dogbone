@@ -677,3 +677,23 @@ If every member of that span lies wholly inside it, the result is a deletion of 
 **Alternatives:** Overlay the toolbar with `place()` over the canvas (rejected: covers the drawing; compensation is two known calls). One 14–18 h A2 (rejected: the seams are the risk; the split gives a usable, testable middle state). Make the palette greyscale-distinct (rejected: not achievable with 8 hues; ordinal tags solve it). Reject (not clamp) out-of-range `text_scale` (rejected: friendlier to clamp with a warning). Leave `test_theme` alone (rejected: A2's Tk tests would inherit the same flake; a one-line guard is hygiene).
 
 **Consequence:** `documentation/briefs/ANNOTATE.md` rewritten as v3 (binding); ISSUES.md M-ANNOTATE row updated (A1 / A2a / A2b); session log appended. CONTRACTS gains `annotate/` + `pdf_io/` sections at A1 under ADR-037/038/039.
+
+## ADR-040 — 2026-11-27 — Letters mode for annotation callouts (amends ADR-037/038/039; newest wins)
+
+**Decision:** Fold lines and repeated holes generate too many leader arrows. A callout can instead be shown in **Letters mode**: each target gets the callout-colour highlight plus a letter (A, B, C… or a custom tag such as `F`), with NO leader line and NO arrowhead; the note box is the key.
+
+(a) **Data model (signature change, pinned in CONTRACTS §6).** `Callout` gains two trailing defaulted fields: `style: str = "arrow"` (`"arrow"` | `"letters"`, `CALLOUT_STYLES`) and `tag: str | None = None` (custom label, 1–3 chars, cp1252-encodable, no control characters, not blank; `None` = auto). Existing positional constructions stay valid. Sidecar stays `version: 1`: both keys are always written and OPTIONAL on load (missing → `"arrow"` / `None`); `style` outside the two values or a `tag` that is not `None`/valid-str → `SidecarError`. Old sidecars load unchanged.
+
+(b) **Labels.** Auto letter = `A, B, C…` by position among LETTERS-mode callouts only (list order; after `Z` → `AA, AB…`, bijective base 26). A custom `tag` overrides; duplicates allowed. Arrow-mode callouts keep the `#n` list ordinal. In letters mode the note box's outer-corner tag and the PDF legend entry show the letter instead of `#n`; note TEXT is never modified.
+
+(c) **Rendering (screen overlay and PDF, same world-unit geometry, H-based).** No leader, no arrowhead. Highlights are unchanged (circle ring / line run / arc / point ring). The label is drawn in the callout colour: circle → just outside the rim at the angle toward the note (+x if undefined); line → run midpoint offset perpendicular by `1.0·H` (left normal of the canonical run = stable side); arc → arc midpoint offset radially outward; point → offset up-right. Orphans: drawn at the stored `hint`, grey (screen) / omitted (PDF, as today). The pinned `anchor` of an arrow is ignored in letters mode but NEVER discarded, so switching back to Arrows restores the leaders exactly. The PDF content bbox includes the letter positions.
+
+(d) **Interaction.** Per-callout "Show as: Arrows / Letters" radios + a ≤3-char Tag entry (enabled only in letters mode), and a panel "Letters for all" button (converts every callout; never touches text / `text_auto` / `kind`). Style switch, tag edit and "Letters for all" are each ONE history push. In letters mode arrow handles are neither shown nor hit; `hit_test` treats each target's letter as the selectable item (`Hit(kind="handle", arrow_index=i)`), so Delete removes that single target; Reset arrow is disabled; no sliding/pinning drag. Shift+click targets and "Add all holes" work in both styles.
+
+(e) **Layout/hit helpers are pure** (`annotate/letters.py`, geometry-only, no tk); `ui/` stays a thin shell (ADR-006).
+
+**Why:** Dozens of arrows hide the drawing; a coloured highlight with a letter plus a key note is the usual drafting answer, and it reuses the existing highlight, colour and note machinery.
+
+**Alternatives:** A global mode flag (rejected: some callouts want arrows). Letters replacing `#n` for every callout (rejected: arrow callouts keep their ordinals). Dragging letters (out of scope; offsets are deterministic). Pocket/region highlighting (a separate later feature; nothing here prejudges it).
+
+**Consequence:** `ANNOTATE.md` v4; CONTRACTS §6 gains the fields and `annotate/letters.py`; ISSUES row `M-ANNOTATE-LETTERS`; session log `2026-11-27-ANNOTATE-LETTERS.md`. `dxf_io/`, `rules/`, `model/`, `geometry/` untouched; DXF export stays annotation-free.
