@@ -103,6 +103,11 @@ def test_app_rail_pins_commands_above_sections():
         ]
         assert app.annotate_panel.section.title == msg.SECTION_ANNOTATE
         assert app.annotate_panel.section.expanded is False  # starts collapsed
+        # every rail drawer starts closed
+        for section in (app.fold_panel.section, app.panel.dogbone,
+                        app.tools_panel.section, app.annotate_panel.section):
+            assert section.expanded is False
+            assert section.body.winfo_manager() == ""
         assert app.panel.commands.master is app.sidebar.pin
         assert app.panel.commands in app.sidebar.pin.pack_slaves()
         assert app.panel.dogbone.master is app.sidebar.body

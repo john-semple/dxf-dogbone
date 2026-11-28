@@ -236,6 +236,12 @@ class App:
             root, self.annotate_panel.fsm, self.status_var)
         self.annotate_panel.add_state_listener(self.annotate_toolbar.refresh)
         self._annotate_toolbar_shown = False
+        # Start with every rail drawer closed (each still opens on click; Annotate
+        # also opens itself when the mode is entered).
+        for _section in (self.fold_panel.section, self.panel.dogbone,
+                         self.tools_panel.section, self.annotate_panel.section):
+            if _section.expanded:
+                _section.toggle()
         self.viewer.canvas.pack(fill=tk.BOTH, expand=True)
         # Widget, not a canvas item: pan moves every canvas item, and
         # redraw deletes them. place() stays centered on resize.

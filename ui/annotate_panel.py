@@ -151,10 +151,9 @@ class AnnotatePanel(ttk.Frame):
                                    font=theme_font(9))
         self.preset.pack(fill=tk.X, pady=(2, 0))
         self.preset.bind("<<ComboboxSelected>>", self._on_preset)
-        # no wheel changes on the closed dropdown (would silently alter the tag);
-        # the opened list still scrolls normally.
-        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.preset.bind(seq, lambda _e: "break")
+        # the wheel over the closed box would silently change the tag; clicks and
+        # the opened list are untouched (Windows delivers only <MouseWheel>).
+        self.preset.bind("<MouseWheel>", lambda _e: "break")
 
         ttk.Label(body, text=msg.ANNOT_COLOR_LABEL, style="TLabel").pack(
             anchor="w", pady=(8, 0))
