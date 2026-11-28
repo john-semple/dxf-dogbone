@@ -19,6 +19,7 @@ from model.snapshots import SnapshotStack
 from model.state import ModelState
 from ui.annotate_fsm import AnnotateMode
 from ui.annotate_panel import AnnotatePanel
+from ui.annotate_toolbar import AnnotateToolbar
 from ui.apply_panel import ApplyAllWorkflowUI, ToolPanel
 from ui.canvas_view import Viewer
 from ui.collapsible import Sidebar
@@ -226,9 +227,15 @@ class App:
             can_enter=self._annotate_can_enter,
             on_enter=self._annotate_entering,
             on_mode_change=self._annotate_mode_changed,
-            persist=self._save_annotations)
+            persist=self._save_annotations,
+            on_export_pdf=self.export_pdf_dialog)
         self.annotate_panel.pack(fill=tk.X, side=tk.TOP)
         self.viewer.add_overlay_painter(self.annotate_panel.paint)
+        # A2b: toolbar strip above the canvas (packed only while Annotate is ON).
+        self.annotate_toolbar = AnnotateToolbar(
+            root, self.annotate_panel.fsm, self.status_var)
+        self.annotate_panel.add_state_listener(self.annotate_toolbar.refresh)
+        self._annotate_toolbar_shown = False
         self.viewer.canvas.pack(fill=tk.BOTH, expand=True)
         # Widget, not a canvas item: pan moves every canvas item, and
         # redraw deletes them. place() stays centered on resize.
@@ -388,7 +395,31 @@ class App:
             wf._abort_pick()
             wf.start()
 
+    def _set_annotate_toolbar(self, show: bool) -> None:
+        """Show / hide the toolbar strip with VIEW COMPENSATION (ADR-039a):
+        packing a strip above the canvas moves the canvas top edge in window
+        space while ``ViewTransform`` is relative to the canvas top-left, so
+        the drawing would jump. Record the canvas root-y, pack/forget, flush
+        layout, then pan content + transform by the opposite delta (the same
+        two calls ``Viewer._on_drag`` makes). Scale is untouched."""
+        if show == self._annotate_toolbar_shown:
+            return
+        canvas = self.viewer.canvas
+        before = canvas.winfo_rooty()
+        if show:
+            self.annotate_toolbar.refresh()
+            self.annotate_toolbar.pack(side=tk.TOP, fill=tk.X, before=canvas)
+        else:
+            self.annotate_toolbar.pack_forget()
+        self._annotate_toolbar_shown = show
+        self.root.update_idletasks()
+        delta = canvas.winfo_rooty() - before
+        if delta:
+            canvas.move("all", 0, -delta)
+            self.viewer.transform = self.viewer.transform.panned_by(0, -delta)
+
     def _annotate_mode_changed(self, on: bool) -> None:
+        self._set_annotate_toolbar(on)
         self._sync_history_buttons()
         if not on and self.workflow is not None:
             # give the status line back to the corner workflow
@@ -680,6 +711,46 @@ class App:
             self.status_var.set(
                 msg.EXPORT_SAVED.format(name=dialog.saved_path.name)
             )
+
+    def export_pdf_dialog(self) -> None:
+        """Annotate rail "Export PDF...". ``pdf_io`` (reportlab) is imported
+        LAZILY here so the app runs without it; missing -> pinned message.
+        Text bursts are flushed first. Export is read-only on the model."""
+        if self.model is None or self.source_path is None:
+            self.status_var.set(msg.PDF_NEED_FILE)
+            return
+        try:
+            from pdf_io.export_pdf import export_pdf
+        except ImportError:  # ModuleNotFoundError is a subclass
+            self.status_var.set(msg.PDF_MISSING)
+            return
+        from ui.export_pdf_dialog import ExportPdfDialog
+
+        fsm = self.annotate_panel.fsm
+        fsm.end_bursts()
+        model = self.model
+        source = self.source_path
+
+        def run(out_path: Path, opts):
+            return export_pdf(
+                model.state, fsm.aset, out_path, title=source.stem, page=opts.page,
+                remove_watermark=opts.remove_watermark,
+                show_legend=opts.show_legend,
+                show_title_block=opts.show_title_block)
+
+        dialog = ExportPdfDialog(
+            self.root, source, self.export_dir or source.parent, run)
+        self.root.wait_window(dialog)
+        if dialog.missing:
+            self.status_var.set(msg.PDF_MISSING)
+        if dialog.saved_path is not None:
+            self.export_dir = dialog.saved_path.parent
+            warnings = list(getattr(dialog.result, "warnings", []))
+            if warnings:
+                self.status_var.set(msg.PDF_WRITTEN_WARNINGS.format(
+                    path=dialog.saved_path, warnings="; ".join(warnings)))
+            else:
+                self.status_var.set(msg.PDF_WRITTEN.format(path=dialog.saved_path))
 
     def open_dialog(self) -> None:
         if self.source_path is not None:

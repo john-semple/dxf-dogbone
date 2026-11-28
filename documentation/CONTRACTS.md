@@ -412,3 +412,22 @@ def scale_label_for(s) -> str
 - **Auto-text:** `hole`: `Ø6.35 THRU`, `4X Ø6.35 THRU`; mixed diameters = one line per diameter group in first-appearance order joined by `\n`; inch alt appended per line as ` (Ø.250")`. `arc`: `R3.175` / `nX R3.175`, inch ` (R.125")`. `line`: keeps any non-blank text, else `LINE_PRESETS[0]` (regenerate never clobbers a chosen preset). `point`/`free`: unchanged. Zero resolved targets (or none of the callout's kind) → `callout.text` unchanged. `sanitize_winansi` returns `n` = number of characters substituted (mapped or `?`).
 - **Sidecar:** save = temp file in the same folder + `os.replace` (temp removed on failure; `OSError` propagates, `ValueError` on non-finite). Load refusals (all `SidecarError`, file untouched): size > 5 MB, OS/Unicode/JSON errors (incl. `RecursionError`), `NaN`/`Infinity`, non-dict root, missing keys (all root, callout and arrow keys required), wrong types (bool is not an int/number), non-finite floats, `version != 1`, `color_idx` ∉ 0..7, unknown `kind`/`target_kind`, duplicate `cid`, > 5000 callouts. Soft + warning: `text_scale` clamped to [0.5, 3.0]; `next_seq` ≤ max numeric `c<n>` raised to `max+1`; `dxf_name` (case-insensitive) / `dxf_size` mismatch.
 - **PDF:** `prepare_export` on a deep copy; geometry, fold dashing, watermark filter and arrow resolution all use `prepared.state.primitives`. Layout in paper mm (margin 12, title 18, legend `rows·4.5+4`; legend directly above title; orientation from content bbox; `fit_rect = page − margins − bands`; `s = min(avail_w/bw, avail_h/bh)`; content bbox = geometry ∪ note boxes (+ `#n` tag) ∪ anchors ∪ MTEXT extents (`0.6·2.5·len`, text hangs down from the insertion point), +3 % of the larger side). Empty callouts omitted (ordinals keep LIST order); orphan arrows omitted. Warnings (exact lead-ins): `N unsupported entities (PassThrough)…`, `N orphan arrow(s)…`, `N empty-text callout(s)…`, `N character(s) not supported by the PDF font were replaced`, `nothing to draw…` (written=False), plus `prepare_export` warnings. `deterministic=True` → `Canvas(invariant=1, pageCompression=0)`. DXF byte-purity is pinned modulo ezdxf's own per-save timestamp/GUID stamps (`tests/test_annotate_dxf_purity.py` masks exactly those tokens).
+
+**UI helpers added in A2b (additive; `ui/` only, annotate/ and pdf_io/ signatures unchanged)**
+
+```python
+# ui/annotate_toolbar.py  (thin shell; every button -> one AnnotateFSM method, looked up at click time)
+class AnnotateToolbar(ttk.Frame):  __init__(master, fsm, status_var); refresh()   # pulls can_*/armed from the FSM
+    buttons: dict[str, ttk.Button]  # add_note add_arrow add_all reset delete undo redo
+    symbol_buttons: dict[str, ttk.Button]  # one per annotate.autotext.SYMBOLS glyph;  hints: dict[Button, str]
+STYLE_NORMAL = "TButton"; STYLE_ARMED = "AnnotateArmed.TButton"
+# ui/annotate_panel.py (A2b additions)
+AnnotatePanel(..., on_export_pdf=None); .pdf_btn; add_state_listener(cb)   # cb() runs after every chrome refresh + after release/right-click/Esc
+# ui/export_pdf_dialog.py  (never imports pdf_io; the App passes run_export)
+@dataclass(frozen=True) class PdfOptions: page; show_title_block; show_legend; remove_watermark   # page in {"letter","a4","tabloid","a3"}
+class ExportPdfDialog(tk.Toplevel): __init__(master, source_path, initial_dir, run_export: (Path, PdfOptions) -> PdfResult-like)
+    .saved_path / .result / .missing;  ok() / cancel();  default_pdf_filename(source) = "<stem>_machining.pdf"
+# app.py: App._set_annotate_toolbar(show)  # view compensation: rooty delta -> canvas.move("all",0,-delta) + transform.panned_by(0,-delta)
+#         App.export_pdf_dialog()          # lazy `from pdf_io.export_pdf import export_pdf`; ImportError -> msg.PDF_MISSING; fsm.end_bursts() first
+# ui/theme.py: COLORS["annot_toolbar_bg"], ["annot_toolbar_sep"]; styles "AnnotateBar.TFrame", "AnnotateArmed.TButton"
+```

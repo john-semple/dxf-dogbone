@@ -59,6 +59,8 @@ COLORS: dict[str, str] = {
     "annot_7": "#b0b4c0",       # grey
     "annot_ghost": "#8a8d99",   # orphan arrows (target no longer exists)
     "annot_selected": "#ffffff",  # selection outline + selected handle
+    "annot_toolbar_bg": "#32343e",   # toolbar strip above the canvas (A2b)
+    "annot_toolbar_sep": "#3a3b45",  # divider between action and symbol groups
     # accents
     "accent": "#3b82f6",        # Confirm / accent buttons
     "accent_active": "#2563eb",
@@ -146,6 +148,15 @@ def apply(root: tk.Misc) -> ttk.Style:
                     foreground=c["accent_fg"], relief="flat", borderwidth=0,
                     focuscolor=c["accent"], padding=(PAD_X, PAD_Y))
     style.map("Accent.TButton",
+              background=[("active", c["accent_active"]),
+                         ("disabled", c["bg_elevated"])],
+              foreground=[("disabled", c["fg_muted"])])
+    # Annotate toolbar: strip + armed (one-shot) button, FoldMode precedent.
+    style.configure("AnnotateBar.TFrame", background=c["annot_toolbar_bg"])
+    style.configure("AnnotateArmed.TButton", background=c["accent"],
+                    foreground=c["accent_fg"], relief="flat", borderwidth=0,
+                    focuscolor=c["accent"], padding=(PAD_X, PAD_Y // 2))
+    style.map("AnnotateArmed.TButton",
               background=[("active", c["accent_active"]),
                          ("disabled", c["bg_elevated"])],
               foreground=[("disabled", c["fg_muted"])])

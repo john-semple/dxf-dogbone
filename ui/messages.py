@@ -299,3 +299,40 @@ ANNOT_SAVE_BLOCKED = (
 PDF_MISSING = "PDF support (reportlab) is not installed. Run: pip install -r requirements.txt"
 PDF_WRITTEN = "PDF written: {path}"
 PDF_WRITTEN_WARNINGS = "PDF written: {path}  Warnings: {warnings}"
+
+# toolbar (A2b; ASCII only, hover hints go to the status line)
+ANNOT_TB_ADD_NOTE = "Add note"
+ANNOT_TB_ADD_ARROW = "Add arrow"
+ANNOT_TB_ADD_ALL = "Add all holes"
+ANNOT_TB_RESET = "Reset arrow"
+ANNOT_TB_DELETE = "Delete"
+ANNOT_TB_UNDO = "Undo"
+ANNOT_TB_REDO = "Redo"
+ANNOT_TB_HINT_ADD_NOTE = (
+    "Arm a free note: the next click on the drawing places it. Esc or right-click cancels."
+)
+ANNOT_TB_HINT_ADD_ARROW = (
+    "Arm an arrow: the next click on a feature adds it to the selected callout "
+    "(Shift+click does the same)."
+)
+ANNOT_TB_HINT_ADD_ALL = (
+    "Add arrows to every hole with the same diameter as this callout's hole."
+)
+ANNOT_TB_HINT_RESET = "Clear the pin on the selected arrowhead (back to automatic placement)."
+ANNOT_TB_HINT_DELETE = "Delete the selected arrow, or the selected callout (same as Del)."
+ANNOT_TB_HINT_UNDO = "Undo the last annotation edit (annotations only; Ctrl+Z)."
+ANNOT_TB_HINT_REDO = "Redo the last undone annotation edit (annotations only; Ctrl+Y)."
+ANNOT_TB_HINT_SYMBOL = "Insert at the cursor in the note text: "
+# PDF export (rail button + dialog)
+PDF_EXPORT_BTN = "Export PDF..."
+PDF_DIALOG_TITLE = "Export PDF"
+PDF_PAGE = "Page"
+PDF_TITLE_BLOCK = "Title block"
+PDF_LEGEND = "Legend"
+PDF_WATERMARK = "Remove SolidWorks Educational watermark"
+PDF_NEED_FILE = "Open a DXF before exporting a PDF."
+PDF_NO_NAME = "Enter a file name."
+PDF_EXISTS = "A file with that name already exists. Replace it?"
+PDF_EXISTS_TITLE = "Replace file"
+PDF_NOT_WRITTEN = "PDF not written: {reason}"
+PDF_FAILED = "PDF export failed ({reason})."

@@ -27,6 +27,8 @@ def test_annotate_messages_format_placeholders_are_named():
         "ANNOT_SUMMARY_ORPHANS": {"n", "o"},
         "PDF_WRITTEN": {"path"},
         "PDF_WRITTEN_WARNINGS": {"path", "warnings"},
+        "PDF_NOT_WRITTEN": {"reason"},   # A2b
+        "PDF_FAILED": {"reason"},        # A2b
     }
     for name, want in fields.items():
         got = set(re.findall(r"{(\w+)}", getattr(m, name)))

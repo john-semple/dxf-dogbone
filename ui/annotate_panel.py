@@ -61,8 +61,11 @@ _SEQS = (
 
 class AnnotatePanel(ttk.Frame):
     def __init__(self, master, viewer, model, on_status=None, can_enter=None,
-                 on_enter=None, on_mode_change=None, persist=None):
+                 on_enter=None, on_mode_change=None, persist=None,
+                 on_export_pdf=None):
         super().__init__(master, style="TFrame")
+        self._on_export_pdf = on_export_pdf  # A2b: App's PDF handler
+        self._state_listeners: list = []     # A2b: toolbar refresh hooks
         self.viewer = viewer
         self.model = model  # may be None; the App keeps it current
         self._on_status = on_status
@@ -146,6 +149,11 @@ class AnnotatePanel(ttk.Frame):
         self.inch_var = tk.BooleanVar(master=self, value=False)
         ttk.Checkbutton(body, text=msg.ANNOT_INCH, variable=self.inch_var,
                         command=self._on_inch).pack(anchor="w")
+
+        # A2b: Export PDF... lives here (user ruling); Export DXF stays put.
+        self.pdf_btn = ttk.Button(body, text=msg.PDF_EXPORT_BTN, takefocus=False,
+                                  command=self._click_export_pdf)
+        self.pdf_btn.pack(fill=tk.X, pady=(10, 0))
 
         self._refresh_chrome()
 
@@ -269,6 +277,7 @@ class AnnotatePanel(ttk.Frame):
         else:
             self._after_exit()
             self.status(msg.ANNOT_STATUS_EXIT)
+        self._notify_state()
         return "break"
 
     def _text_has_focus(self) -> bool:
@@ -363,6 +372,7 @@ class AnnotatePanel(ttk.Frame):
             self.fsm.release(p)
         elif not moved:
             self.fsm.click(p, shift=shift)
+        self._notify_state()  # a one-shot arm is cleared after the click
 
     def _pan_to(self, ev) -> None:
         if self._pan_from is None:
@@ -385,6 +395,7 @@ class AnnotatePanel(ttk.Frame):
 
     def _on_right(self, _ev) -> str:
         self.fsm.right_click()
+        self._notify_state()
         return "break"
 
     def _on_consume(self, _ev) -> str:
@@ -470,6 +481,21 @@ class AnnotatePanel(ttk.Frame):
         if on:
             summary = (summary + "  ·  " if summary else "") + msg.SECTION_MODE_ON
         self.section.set_summary(summary)
+        self._notify_state()
+
+    def add_state_listener(self, listener) -> None:
+        """A2b: ``listener()`` runs after every chrome refresh (toolbar enable
+        / armed states). Additive; the FSM and its ports are unchanged."""
+        if listener not in self._state_listeners:
+            self._state_listeners.append(listener)
+
+    def _notify_state(self) -> None:
+        for listener in list(self._state_listeners):
+            listener()
+
+    def _click_export_pdf(self) -> None:
+        if self._on_export_pdf is not None:
+            self._on_export_pdf()
 
     # ----------------------------------------------------------- rendering
     def paint(self, _viewer=None) -> None:
