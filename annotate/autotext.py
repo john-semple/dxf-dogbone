@@ -31,6 +31,7 @@ LINE_PRESETS: tuple[str, ...] = (
     "CHAMFER ___ x 45\u00b0",
     "DEBURR",
     "BEND",
+    "PROFILE 1/8 IN ENDMILL",
 )
 
 # First entry is the default auto-text of a new region callout (ADR-041).
