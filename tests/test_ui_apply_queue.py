@@ -8,11 +8,12 @@ mutation; undo at stack bottom disabled not crashed.
 """
 from __future__ import annotations
 
+from geometry import geomops as go
 from geometry.entities import Pt, Seg, Side
 from model.model import Model
 from model.state import ModelState
 from model.snapshots import SnapshotStack
-from rules.engine import place_corner
+from rules.engine import DELETE_MAX_MM, place_corner
 from ui.apply_panel import ApplyQueue
 
 from ui.workflow import PendingCorner
@@ -194,6 +195,50 @@ class TestApplyQueueSnapshots:
         assert model.state.flag_decisions == {}
         assert not stack.can_undo()
         assert len(q.queue) == 1  # queue survived the revert
+
+
+class TestApplyQueueLongCascadeKeep:
+    def test_queue_apply_all_long_tjunction_bends_survive(self):
+        """ADR-042: CASCADE_LONG_KEEP is a warning, not a pending flag —
+        Apply All still applies both corners and keeps the long bends."""
+
+        def _corner(prefix: str, ox: float, oy: float):
+            # No short stub: CASCADE_DANGLING with decision=None would
+            # make Apply All skip the corner (pending-flag gate).
+            bend = Seg(
+                f"{prefix}b", Pt(ox + 0.06, oy), Pt(ox + 0.06, oy - 20.0)
+            )
+            assert go.dist(bend.a, bend.b) > DELETE_MAX_MM
+            return [
+                Seg(f"{prefix}1", Pt(ox, oy), Pt(ox, oy + 10.0)),
+                Seg(f"{prefix}2", Pt(ox - 10.0, oy), Pt(ox + 1.065, oy)),
+                bend,
+            ]
+
+        prims = _corner("a", 0.0, 0.0) + _corner("b", 200.0, 0.0)
+        model = Model(_state(prims))
+        stack = SnapshotStack(model)
+        stack.push_load()
+        q = ApplyQueue(model, stack)
+
+        def _pending_overshoot(e1: str, e2: str) -> PendingCorner:
+            return PendingCorner(
+                edge1_eid=e1, edge2_eid=e2, side=Side(-1), side_flip=+1,
+                r=1.5875, db_id=f"db-{e1}+{e2}",
+            )
+
+        alone = place_corner(
+            model.state.primitives, "a1", "a2", Side(-1), 1.5875, set(), [],
+            side_flip=+1,
+        )
+        assert alone.ok and "ab" not in alone.deletions
+
+        q.enqueue(_pending_overshoot("a1", "a2"))
+        q.enqueue(_pending_overshoot("b1", "b2"))
+        applied, skips = q.apply_all()
+        assert applied == 2 and skips == []
+        eids = {e.eid for e in model.state.primitives}
+        assert "ab" in eids and "bb" in eids
 
 
 class TestApplyQueueReplacesLive:

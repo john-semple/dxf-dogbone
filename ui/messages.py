@@ -203,6 +203,27 @@ RADIUS_PREVIEW_STATUS = "Review the fillet preview, then Confirm or Esc."
 RADIUS_TOAST_APPLIED = "Fillet applied."
 RADIUS_PILL_CONFIRM = "Confirm radius"
 
+# -- pocket closer (ADR-044) ------------------------------------------------
+POCKET_CLOSER_MODE_ENTER = (
+    "Pocket closer: click each wall near the end to close. "
+    "Uses the Dogbone tool diameter. Esc exits."
+)
+POCKET_CLOSER_MODE_EXIT = "Exited pocket closer."
+POCKET_CLOSER_MODE_TOGGLE_ON = "Pocket Closer"
+POCKET_CLOSER_MODE_TOGGLE_OFF = "Done"
+POCKET_CLOSER_HINT = (
+    "Click each wall near the end to close, then Confirm. "
+    "Adds bit-radius arcs + a connector. Opposite ends stay sharp. "
+    "Ctrl+Z undoes."
+)
+POCKET_CLOSER_PICK_SECOND = "Click the second wall near the same end to close."
+POCKET_CLOSER_TOAST_REFUSED = "Pocket closer refused: {reason}"
+POCKET_CLOSER_PREVIEW_STATUS = (
+    "Review the closer preview, then Confirm or Esc."
+)
+POCKET_CLOSER_TOAST_APPLIED = "Pocket closer applied."
+POCKET_CLOSER_PILL_CONFIRM = "Confirm closer"
+
 # -- export dialog (M6 + M6.5 watermark checkbox) ----------------------------
 EXPORT_MENU = "Export DXF..."
 EXPORT_TITLE = "Export DXF"

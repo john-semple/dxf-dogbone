@@ -1,6 +1,7 @@
 """Manual edits — CONTRACTS §2 ``trim_to_closest`` / ``extend_to_target`` /
-``complete_circle`` / ``bridge_collinear`` / ``fillet_two_lines``
-(ADR-025, ADR-028, ADR-033, ADR-034, ADR-035, ADR-036).
+``complete_circle`` / ``bridge_collinear`` / ``fillet_two_lines`` /
+``close_pocket`` (ADR-025, ADR-028, ADR-033, ADR-034, ADR-035, ADR-036,
+ADR-044).
 
 Headless pure engine (ADR-006): imports geometry ONLY — never tkinter,
 never ezdxf. The UI picks entities, converts screen to world, and calls
@@ -9,8 +10,8 @@ in; the engine proposes an ``EditResult`` (trim / delete / insert).
 Pinned refusal strings (toast carries them verbatim):
   "UNKNOWN_EDGE: <eid> is not resolvable in primitives"
   "NO_TARGET: no supporting-geometry intersection found"
-  ADR-033/034/035/036 complete_circle / bridge / extend / fillet —
-  see constants below.
+  ADR-033/034/035/036/044 complete_circle / bridge / extend / fillet /
+  pocket-closer — see constants below.
 
 Semantics locked by the user's spec answers (2026-10-07):
   * moving endpoint = run-extent endpoint nearest the click;
@@ -68,9 +69,29 @@ REFUSAL_FILLET_NOT_HOSTABLE = (
 REFUSAL_FILLET_DEGENERATE_HINT = (
     "DEGENERATE_HINT: click too close to the corner apex"
 )
+# ADR-044: pocket closer (geometry only, add-only).
+REFUSAL_POCKET_SAME_EDGE = "SAME_EDGE: both picks reference the same edge"
+REFUSAL_POCKET_DEGENERATE_HINT = (
+    "DEGENERATE_HINT: click too close to the run midpoint"
+)
+REFUSAL_POCKET_INTERSECT = (
+    "INTERSECT: selected walls intersect or closer hits a wall"
+)
+REFUSAL_POCKET_TOO_NARROW = (
+    "TOO_NARROW: gap too tight for bit-radius pocket closer"
+)
+REFUSAL_POCKET_STRIP = (
+    "STRIP: walls do not form an open strip (crossing or collinear)"
+)
+REFUSAL_POCKET_TANGENT = (
+    "TANGENT: no oriented common tangent (mixed ends or degenerate)"
+)
 PENDING_CIRCLE_EID = "pending-circle"
 PENDING_BRIDGE_EID = "pending-bridge"
 PENDING_FILLET_EID = "pending-fillet"
+PENDING_POCKET_ARC_A = "pending-pocket-arc-a"
+PENDING_POCKET_ARC_B = "pending-pocket-arc-b"
+PENDING_POCKET_CONN = "pending-pocket-connector"
 # ADR-028: pinned on a both-sides span deletion so the UI does not reuse
 # the stray sentence. The foot path and the stray rule leave warnings empty.
 SPAN_DELETE_WARNING = (
@@ -921,4 +942,270 @@ def fillet_two_lines(
         deletions=[],
         trims=[_trim_for(run1, t1), _trim_for(run2, t2)],
         additions=[arc],
+    )
+
+
+def _side_of_line(p: Pt, origin: Pt, direction: tuple[float, float]) -> float:
+    """Signed cross (p−origin)×direction — >0 left of dir, <0 right."""
+    return ((p.x - origin.x) * direction[1]
+            - (p.y - origin.y) * direction[0])
+
+
+def _unit_or_none(dx: float, dy: float) -> tuple[float, float] | None:
+    n = math.hypot(dx, dy)
+    if n <= 0.0:
+        return None
+    return dx / n, dy / n
+
+
+def _project_t(p: Pt, a: Pt, b: Pt) -> float:
+    """Unbounded projection parameter of p onto line a→b (0 at a, 1 at b)."""
+    vx, vy = b.x - a.x, b.y - a.y
+    len2 = vx * vx + vy * vy
+    if len2 <= 0.0:
+        return 0.0
+    return ((p.x - a.x) * vx + (p.y - a.y) * vy) / len2
+
+
+def _segments_intersect_or_overlap(
+    a: Pt, b: Pt, c: Pt, d: Pt, eps: float
+) -> bool:
+    """True if finite segments AB and CD properly cross or overlap."""
+    ab = _unit_or_none(b.x - a.x, b.y - a.y)
+    cd = _unit_or_none(d.x - c.x, d.y - c.y)
+    if ab is None or cd is None:
+        return False
+    o1 = _side_of_line(c, a, ab)
+    o2 = _side_of_line(d, a, ab)
+    o3 = _side_of_line(a, c, cd)
+    o4 = _side_of_line(b, c, cd)
+    # Proper crossing (opposite sides, not merely touching at an endpoint).
+    if (o1 * o2 < -eps * eps) and (o3 * o4 < -eps * eps):
+        return True
+    # Collinear overlap: both pairs nearly zero cross and projections overlap.
+    if (abs(o1) <= eps and abs(o2) <= eps
+            and abs(o3) <= eps and abs(o4) <= eps):
+        t0 = _project_t(c, a, b)
+        t1 = _project_t(d, a, b)
+        lo, hi = (t0, t1) if t0 <= t1 else (t1, t0)
+        # Overlap of [lo,hi] with [0,1] has positive length.
+        return min(hi, 1.0) - max(lo, 0.0) > eps
+    return False
+
+
+def _arc_hits_seg_except_p(
+    center: Pt, r: float, start_deg: float, end_deg: float,
+    seg_a: Pt, seg_b: Pt, allowed: Pt, eps: float,
+) -> bool:
+    """True if the CCW arc intersects seg (beyond allowed endpoint)."""
+    # Sample denser than worst 180° sweep; also check analytic near-hits via
+    # line∩circle filtered by span.
+    hits = go.line_circle_intersections(seg_a, seg_b, center, r)
+    for h in hits:
+        if go.dist(h, allowed) <= eps:
+            continue
+        # Must lie on the finite segment.
+        t = _project_t(h, seg_a, seg_b)
+        if t < -eps or t > 1.0 + eps:
+            continue
+        if go.point_seg_dist(h, seg_a, seg_b) > eps:
+            continue
+        ang = go.pt_angle_deg(center, h)
+        if go.span_contains(start_deg, end_deg, ang, eps):
+            return True
+    # Endpoints of the arc (except allowed) on the segment.
+    p0, p1 = go.arc_endpoints(Arc(
+        eid="_", center=center, r=r,
+        start_deg=start_deg, end_deg=end_deg))
+    for p in (p0, p1):
+        if go.dist(p, allowed) <= eps:
+            continue
+        if go.point_seg_dist(p, seg_a, seg_b) <= eps:
+            return True
+    return False
+
+
+def _connector_hits_seg(
+    t0: Pt, t1: Pt, seg_a: Pt, seg_b: Pt, allowed: Pt, eps: float,
+) -> bool:
+    if _segments_intersect_or_overlap(t0, t1, seg_a, seg_b, eps):
+        # Shared only at allowed endpoint is OK (shouldn't happen for connector).
+        if (go.dist(t0, allowed) <= eps or go.dist(t1, allowed) <= eps):
+            # Still refuse if they properly overlap beyond the point.
+            if go.point_seg_dist(t0, seg_a, seg_b) <= eps and go.dist(t0, allowed) > eps:
+                return True
+            if go.point_seg_dist(t1, seg_a, seg_b) <= eps and go.dist(t1, allowed) > eps:
+                return True
+            # Pure touch at allowed only — not a hit for our purposes.
+            mid = Pt(0.5 * (t0.x + t1.x), 0.5 * (t0.y + t1.y))
+            return go.point_seg_dist(mid, seg_a, seg_b) <= eps
+        return True
+    return False
+
+
+def close_pocket(
+    primitives: list[Entity],
+    eid1: str,
+    eid2: str,
+    hint1: Pt,
+    hint2: Pt,
+    r: float,
+    *,
+    eps_construction: float = EPS_CONSTRUCTION,
+    eps_coincide: float = EPS_COINCIDE,
+) -> EditResult:
+    """ADR-044: close one end of two walls — two arcs + connector, add-only.
+
+    Each hint marks which endpoint of that wall is on the close side.
+    Walls are not trimmed. Not a Dogbone.
+    """
+    if r < eps_coincide:
+        return _refused(
+            f"POCKET_CLOSER: tool radius must exceed EPS_COINCIDE (got {r:.6f})"
+        )
+    if eid1 == eid2:
+        return _refused(REFUSAL_POCKET_SAME_EDGE)
+
+    resolved1 = _resolve_run(primitives, eid1, eps_coincide)
+    resolved2 = _resolve_run(primitives, eid2, eps_coincide)
+    if resolved1 is None:
+        return _refused(REFUSAL_UNKNOWN.format(eid=eid1))
+    if resolved2 is None:
+        return _refused(REFUSAL_UNKNOWN.format(eid=eid2))
+    run1, _ents1 = resolved1
+    run2, _ents2 = resolved2
+    if run1.eid == run2.eid:
+        return _refused(REFUSAL_POCKET_SAME_EDGE)
+
+    def _pick_end(run: Seg, hint: Pt) -> tuple[Pt, Pt, tuple[float, float]] | str:
+        length = go.dist(run.a, run.b)
+        if length <= eps_coincide:
+            return REFUSAL_POCKET_DEGENERATE_HINT
+        t = _project_t(hint, run.a, run.b)
+        if abs(t - 0.5) * length < eps_coincide:
+            return REFUSAL_POCKET_DEGENERATE_HINT
+        if t >= 0.5:
+            p, unchosen = run.b, run.a
+        else:
+            p, unchosen = run.a, run.b
+        d_hat = _unit_or_none(p.x - unchosen.x, p.y - unchosen.y)
+        if d_hat is None:
+            return REFUSAL_POCKET_DEGENERATE_HINT
+        return p, unchosen, d_hat
+
+    end1 = _pick_end(run1, hint1)
+    if isinstance(end1, str):
+        return _refused(end1)
+    end2 = _pick_end(run2, hint2)
+    if isinstance(end2, str):
+        return _refused(end2)
+    p1, _u1, d1 = end1
+    p2, _u2, d2 = end2
+
+    if _segments_intersect_or_overlap(run1.a, run1.b, run2.a, run2.b, eps_coincide):
+        return _refused(REFUSAL_POCKET_INTERSECT)
+
+    def _inward_normal(run: Seg, other: Seg) -> tuple[float, float] | str:
+        direction = _unit_or_none(run.b.x - run.a.x, run.b.y - run.a.y)
+        if direction is None:
+            return REFUSAL_POCKET_STRIP
+        s_a = _side_of_line(other.a, run.a, direction)
+        s_b = _side_of_line(other.b, run.a, direction)
+        # _side_of_line = (p−origin)×dir; >0 means other is to the right of dir.
+        if s_a > eps_coincide and s_b > eps_coincide:
+            n = (direction[1], -direction[0])  # CW rotate → toward +side
+        elif s_a < -eps_coincide and s_b < -eps_coincide:
+            n = (-direction[1], direction[0])  # CCW rotate → toward −side
+        else:
+            return REFUSAL_POCKET_STRIP
+        return n
+
+    n1 = _inward_normal(run1, run2)
+    if isinstance(n1, str):
+        return _refused(n1)
+    n2 = _inward_normal(run2, run1)
+    if isinstance(n2, str):
+        return _refused(n2)
+
+    c1 = Pt(p1.x + r * n1[0], p1.y + r * n1[1])
+    c2 = Pt(p2.x + r * n2[0], p2.y + r * n2[1])
+
+    # Centers must not have crossed past each other (parallel W < 2R, etc.).
+    sep = (c2.x - c1.x, c2.y - c1.y)
+    if (sep[0] * n1[0] + sep[1] * n1[1] <= eps_coincide
+            or (-sep[0]) * n2[0] + (-sep[1]) * n2[1] <= eps_coincide):
+        return _refused(REFUSAL_POCKET_TOO_NARROW)
+
+    u_hat = _unit_or_none(sep[0], sep[1])
+    if u_hat is None:
+        return _refused(REFUSAL_POCKET_TANGENT)
+    # Two unit normals to û.
+    m_cand = ((-u_hat[1], u_hat[0]), (u_hat[1], -u_hat[0]))
+    d_sum = (d1[0] + d2[0], d1[1] + d2[1])
+    m_hat = None
+    best_dot = 0.0
+    for m in m_cand:
+        dot = m[0] * d_sum[0] + m[1] * d_sum[1]
+        if dot > best_dot:
+            best_dot = dot
+            m_hat = m
+    if m_hat is None or best_dot <= eps_construction:
+        return _refused(REFUSAL_POCKET_TANGENT)
+
+    t1 = Pt(c1.x + r * m_hat[0], c1.y + r * m_hat[1])
+    t2 = Pt(c2.x + r * m_hat[0], c2.y + r * m_hat[1])
+    conn_len = go.dist(t1, t2)
+    if conn_len <= eps_coincide:
+        return _refused(REFUSAL_POCKET_TOO_NARROW)
+
+    def _build_arc(center: Pt, p: Pt, t: Pt, d_hat: tuple[float, float],
+                   n_hat: tuple[float, float], eid: str) -> Arc | str:
+        # Turning direction: sign of d×n (CCW if >0).
+        cross = d_hat[0] * n_hat[1] - d_hat[1] * n_hat[0]
+        a_p = go.pt_angle_deg(center, p)
+        a_t = go.pt_angle_deg(center, t)
+        if cross > eps_construction:
+            # CCW from P to T
+            start_deg, end_deg = a_p, a_t
+        elif cross < -eps_construction:
+            # CW from P to T → store CCW from T to P
+            start_deg, end_deg = a_t, a_p
+        else:
+            return REFUSAL_POCKET_TOO_NARROW
+        sweep = go.span_len(start_deg, end_deg)
+        if sweep <= eps_construction or sweep >= 180.0 - eps_construction:
+            return REFUSAL_POCKET_TOO_NARROW
+        return Arc(eid=eid, center=center, r=r,
+                   start_deg=start_deg, end_deg=end_deg)
+
+    arc1 = _build_arc(c1, p1, t1, d1, n1, PENDING_POCKET_ARC_A)
+    if isinstance(arc1, str):
+        return _refused(arc1)
+    arc2 = _build_arc(c2, p2, t2, d2, n2, PENDING_POCKET_ARC_B)
+    if isinstance(arc2, str):
+        return _refused(arc2)
+
+    # Arcs/connector must not hit either wall except at own P.
+    for arc, allowed, other in (
+        (arc1, p1, run2),
+        (arc2, p2, run1),
+        (arc1, p1, run1),  # own wall: only at P
+        (arc2, p2, run2),
+    ):
+        if _arc_hits_seg_except_p(
+            arc.center, arc.r, arc.start_deg, arc.end_deg,
+            other.a, other.b, allowed, eps_coincide,
+        ):
+            return _refused(REFUSAL_POCKET_INTERSECT)
+    if (_connector_hits_seg(t1, t2, run1.a, run1.b, p1, eps_coincide)
+            or _connector_hits_seg(t1, t2, run2.a, run2.b, p2, eps_coincide)):
+        return _refused(REFUSAL_POCKET_INTERSECT)
+
+    connector = Seg(eid=PENDING_POCKET_CONN, a=t1, b=t2)
+    return EditResult(
+        ok=True,
+        reason=None,
+        deletions=[],
+        trims=[],
+        additions=[arc1, arc2, connector],
     )

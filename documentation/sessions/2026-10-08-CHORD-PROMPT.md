@@ -24,7 +24,7 @@ Picking a ghost zooms to the corner, then asks about each pending flag one at a 
 
 ## What must stay true
 
-- Decisions are still `ModelState.flag_decisions[eid]` in `{"delete","keep","trim"}`, sticky for the session, honored on recompute, cleared only by Revert-to-Original (ADR-009/013). The card writes `delete` or `keep` only. ARC chord-crosser trim is still available to the engine and to scripted tests; the card does not offer a Trim button.
+- Decisions are provisional on the preview/queue until Apply commits them into `ModelState.flag_decisions[eid]` in `{"delete","keep","trim"}` (ADR-043 amends ADR-009/013). Committed answers are sticky across corners, honored on recompute, cleared only by Revert-to-Original. The card writes `delete` or `keep` into `provisional_flags` only. ARC chord-crosser trim is still available to the engine and to scripted tests; the card does not offer a Trim button.
 - Confirm stays blocked while any flag on the preview has `decision is None`.
 - Do not destroy and recreate the dock between two answers. `_choose_chord` repaints overlays and updates the same canvas. `_sync_view` destroys the dock; calling it from the button handler drops the second half of a double-click onto the drawing.
 - The dock is a `tk.Canvas` **placed on** the viewer canvas. It is not a canvas item. Pan (`move("all")`) and `redraw()` (`delete("all")`) must not be what positions it. The thick highlight is a canvas item, so a wheel zoom wipes the highlight until the next preview paint; the card stays.

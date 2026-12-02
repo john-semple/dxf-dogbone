@@ -724,3 +724,42 @@ If every member of that span lies wholly inside it, the result is a deletion of 
 
 **Consequence:** `ANNOTATE-REGIONS.md` executed; `ANNOTATE.md` bumped to v5 with Pocket regions pointer; `CONTRACTS.md` §6 updated; `ISSUES.md` gains `M-ANNOTATE-REGIONS`; session log `2026-11-27-ANNOTATE-REGIONS.md`. `dxf_io/`, `rules/`, `model/`, `geometry/`, `ui/workflow.py`, `ui/apply_panel.py`, fold/trim panels untouched.
 
+## ADR-042 — 2026-12-01 — Cascade must not delete long undesignated lines (amends ADR-012(b), ADR-030)
+
+**Decision:** The attachment cascade (`_cascade` after edge rebuild) never **default-deletes** an undesignated straight `Seg` longer than `DELETE_MAX_MM` (3 mm) when at least one attachment endpoint lies **off** every rebuild removed-portion. Instead it keeps the line and appends a single warning whose lead-in is `CASCADE_LONG_KEEP:` (tracked in a local `long_kept` set so the fixed-point loop does not repeat the warning). A long Seg whose **every** endpoint lies on a removed portion still gets today's `CASCADE_DANGLING` flag + default delete (collinear scrap / bridge along the stub). An explicit sticky `flag_decisions[eid] == "delete"` still surfaces as `CASCADE_DANGLING` with that decision (never a silent delete). `"keep"` is unchanged. Designated folds remain protected (ADR-031). No trim is attempted inside cascade: the truth table already handled in-relief ends and chord-crossers before rebuild.
+
+**Why:** On `L1-servo-holder-6mm-1.3.DXF`, unmarked bend `64` (36.8 mm) T-junctions onto the horizontal rebuild overshoot just **outside** the dogbone disk (tip dist≈1.630 vs R=1.5875). ADR-030 never fires; mid-edge T-junctions are not adjacency neighbors; cascade deleted the whole bend and blocked Confirm. ADR-030's product rule ("long lines are not tear debris") must apply on this path too. Cascade-trim is unreachable after the truth table (review finding).
+
+**Alternatives:** Trim inside cascade (rejected: helpers return None for this geometry; truth table already covered trim-eligible shapes). Auto-designate layer-`0` long lines as folds (rejected: heuristic; misses undesignated long contours). Mid-edge T-junction adjacency (rejected: V1 topology; AGENTS >2 loops). Raise `DELETE_MAX_MM` (rejected: tears vs real edges already pinned at 3 mm).
+
+**Consequence:** SPEC §11.5 gains a cascade-dangler row; CONTRACTS §2 `place_corner` note mentions ADR-042; `CASCADE_LONG_KEEP` constant in `rules/engine.py`. Single-corner preview already shows `res.warnings` via `Workflow.summary_line()` — no UI change. Apply All does not surface engine warnings (documented; accepted). Keeping a long non-fold contour can leave an open profile — manual trim/delete. Tests in `tests/test_engine_truth_table.py` and `tests/test_ui_apply_queue.py`. Session log `2026-12-01-LONG-CASCADE.md`. ISSUES.md not edited.
+
+## ADR-043 — 2026-12-01 — Provisional flag answers until Apply (amends ADR-009/016(j)/021(e)/027/029)
+
+**Decision:** Delete/Keep/Trim answers are **provisional until a corner is successfully applied**.
+
+- **Committed** decisions live in `ModelState.flag_decisions`. They are written only when `Model.apply_corner` copies decided `res.flags` (after Apply All's snapshot push). They travel in snapshots, are restored by undo of applied geometry, and are cleared by Revert-to-Original.
+- **Provisional** answers live in `WorkflowFSM.provisional_flags` during preview. `_choose_chord` / `_prompt_pending_flags` write there; `decide_flag` returns the choice only (no model write). Esc / `_clear_pick` / a refused ghost re-entry clears them.
+- **Queued** answers live on `PendingCorner.flag_answers` (default `{}`, `compare=False`/`hash=False`). Confirm builds that dict from the confirm-time `CornerResult`'s decided flags (so shared eids satisfied via committed sticky or other queued corners travel with the item). `ApplyQueue._place` and preview merge committed + all queued `flag_answers` + provisional.
+- Undo of Apply All restores a pre-push state **without** that batch's newly committed decisions; restored queue items still carry `flag_answers` so Re-Apply All works. Undoing a corner off the queue drops its answers with it. After the queue is empty, a fresh pick re-prompts.
+- Revert-to-Original still clears `flag_decisions` and **strips** `flag_answers` on every kept queue item. Apply All then skips those corners (`TOAST_PENDING_FLAG`) and drops them — they are not re-asked in place.
+- ADR-027/029 redo-clear list: a **committed** sticky write / Apply push clears redo. Provisional Delete/Keep does not.
+
+**Why:** Preview wrote answers into `ModelState` before the Apply All push, so Undo Apply restored them and undoing queued corners never cleared them. With an empty queue the drawing looked clean but re-dogboning skipped Delete/Keep. Sticky-after-successful-apply and sticky-while-siblings-remain-queued must stay.
+
+**Alternatives:** Clear all `flag_decisions` whenever the queue empties (rejected: forgets committed sticky for still-applied corners). Reference-count model writes per confirm (rejected: Esc still leaks; redo hazards). Keep queued answers through Revert (rejected for V1; user can re-pick).
+
+**Consequence:** Brief `documentation/briefs/FLAG-UNDO.md`; CONTRACTS §1/`PendingCorner` notes; SPEC §11.5 sticky sentence; tests in `tests/test_ui_flag_undo.py` (+ chord-prompt asserts). Session log `2026-12-01-FLAG-UNDO.md`. ISSUES.md not edited. Annotate untouched.
+
+## ADR-044 — 2026-12-01 — Pocket closer tool (geometry only)
+
+**Decision:** Add a Tools-rail **Pocket Closer** mode (after Radius) that closes one end of two straight walls by **adding** two bit-radius tangent arcs and one connecting segment. `R` = Dogbone panel tool diameter ÷ 2. Apply via `EditResult` / `Model.apply_edit` with `trims=[]`, `deletions=[]`, `additions=[arc_a, arc_b, connector]`. Not a `Dogbone`; not queued for Apply All. Walls are not trimmed; unchosen ends stay sharp for a later Radius/dogbone. Walls need not be parallel; refuse finite-segment intersection, strip collapse, mixed-end hints, and gaps that cannot host sweeps in `(0°, 180°)` (including parallel `W ≤ 2R`).
+
+Construction (equal radii): hint-half endpoint `P_i` + inward strip normal `n̂_i` → centers `C_i = P_i + R·n̂_i` → oriented common external tangent `T_i = C_i + R·m̂` with `m̂ · (d̂_a + d̂_b) > 0` → arcs `P→T` + `Seg(T_a, T_b)`.
+
+**Why:** Operators need a bit-sized pocket end without running a dogbone or line–line fillet on that end. Add-only keeps the opposite sharp corners for manual follow-up. Equal-radius external tangent covers non-parallel non-intersecting walls without a separate parallel code path.
+
+**Alternatives:** Trim walls back to tangency (rejected: user locked add-only). Replace an existing closer (rejected: out of scope). Semicircle-only when `W = 2R` (deferred). Auto-detect pockets / Annotate regions (unrelated ADR-041).
+
+**Consequence:** Binding brief `documentation/briefs/POCKET-CLOSER.md`. CONTRACTS §2 gains `close_pocket`. Tools order: Trim / Extend / Complete / Radius / Pocket Closer. Engine in `rules/manual_edit.py`; UI `ui/pocket_closer_fsm.py` + `ui/pocket_closer_panel.py`. Tests `tests/test_rules_manual_edit_pocket_closer.py` + FSM cases. Session log `2026-12-01-POCKET-CLOSER.md`.
+

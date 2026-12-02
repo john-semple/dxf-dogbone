@@ -1,4 +1,4 @@
-"""Tools rail section — Trim / Extend / Complete / Radius as a button column.
+"""Tools rail section — Trim / Extend / Complete / Radius / Pocket Closer.
 
 Presentation only: one button per tool, stacked top-to-bottom. Click
 toggles that tool's mode (sibling tools exit first). The active tool's
@@ -17,6 +17,7 @@ from ui.canvas_view import Viewer
 from ui.collapsible import CollapsibleSection
 from ui.complete_panel import CompletePanel
 from ui.extend_panel import ExtendPanel
+from ui.pocket_closer_panel import PocketCloserPanel
 from ui.radius_panel import RadiusPanel
 from ui.trim_panel import TrimPanel
 import ui.messages as msg
@@ -27,6 +28,7 @@ _TOOL_CHOICES: tuple[tuple[str, str], ...] = (
     ("extend", msg.EXTEND_MODE_TOGGLE_ON),
     ("complete", msg.COMPLETE_MODE_TOGGLE_ON),
     ("radius", msg.RADIUS_MODE_TOGGLE_ON),
+    ("pocket_closer", msg.POCKET_CLOSER_MODE_TOGGLE_ON),
 )
 
 
@@ -76,12 +78,18 @@ class ToolsPanel(ttk.Frame):
             on_enter=lambda: self._child_entering("radius"),
             bare=True, on_mode_change=self._sync_chrome,
             get_radius_mm=get_radius_mm)
+        self.pocket_closer_panel = PocketCloserPanel(
+            self._host, viewer, model, on_status=on_status,
+            on_enter=lambda: self._child_entering("pocket_closer"),
+            bare=True, on_mode_change=self._sync_chrome,
+            get_radius_mm=get_radius_mm)
 
         self._slots = {
             "trim": self.trim_panel,
             "extend": self.extend_panel,
             "complete": self.complete_panel,
             "radius": self.radius_panel,
+            "pocket_closer": self.pocket_closer_panel,
         }
         # Column buttons own Start/Done; hide each panel's own mode button.
         for panel in self._slots.values():
@@ -103,6 +111,7 @@ class ToolsPanel(ttk.Frame):
         self.extend_panel.model = value
         self.complete_panel.model = value
         self.radius_panel.model = value
+        self.pocket_closer_panel.model = value
 
     @property
     def stack(self) -> SnapshotStack | None:
@@ -114,6 +123,7 @@ class ToolsPanel(ttk.Frame):
         self.extend_panel.stack = value
         self.complete_panel.stack = value
         self.radius_panel.stack = value
+        self.pocket_closer_panel.stack = value
 
     def selected_key(self) -> str:
         return self._active_key
@@ -123,6 +133,7 @@ class ToolsPanel(ttk.Frame):
         self.extend_panel.force_exit()
         self.complete_panel.force_exit()
         self.radius_panel.force_exit()
+        self.pocket_closer_panel.force_exit()
         self._sync_chrome()
 
     def clear_previews(self) -> None:

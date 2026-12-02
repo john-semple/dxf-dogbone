@@ -220,10 +220,9 @@ class _ScriptedApplyUI(ApplyAllWorkflowUI):
         super().__init__(*args, **kwargs)
 
     def decide_flag(self, flag, kind):
-        dec = self._corner.get("prompt_defaults", {}).get(flag.eid,
-                                                          "delete")
-        self.model.state.flag_decisions[flag.eid] = dec
-        return dec
+        # ADR-043: return only; _prompt_pending_flags stores provisional
+        return self._corner.get("prompt_defaults", {}).get(flag.eid,
+                                                           "delete")
 
 
 def _queue_corner(ui: ApplyAllWorkflowUI, root: tk.Tk, corner: dict,
@@ -636,11 +635,10 @@ def verify_corner_workflow(root: tk.Tk, corner: dict) -> str:
 
     class _ScriptedUI(WorkflowUI):  # type: ignore[misc]
         def decide_flag(self, flag, kind):
-            dec = corner.get("prompt_defaults", {}).get(
+            # ADR-043: return only; _prompt_pending_flags stores provisional
+            return corner.get("prompt_defaults", {}).get(
                 flag.eid, "delete"
             )
-            model.state.flag_decisions[flag.eid] = dec
-            return dec
 
     ui = _ScriptedUI(viewer, model, root, on_status=status.append,
                      radius_mm=corner["r"])

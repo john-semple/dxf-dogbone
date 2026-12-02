@@ -131,7 +131,7 @@ class ModelState:
     primitives: list[Entity]          # ordered; includes PassThrough; promoted composites registered
     dogbones: list[Dogbone]
     fold_eids: set[str]               # designated fold lines
-    flag_decisions: dict[str, str]    # eid -> "keep"|"delete"|"trim"; sticky per session; ADR-009/013 amendment
+    flag_decisions: dict[str, str]    # eid -> "keep"|"delete"|"trim"; sticky once applied (ADR-043 amends ADR-009/013)
     next_seq: int                     # for minting eids
 
 class Model:
@@ -206,9 +206,12 @@ def place_corner(primitives: list[Entity], edge1_eid: str, edge2_eid: str, side:
                  # capsule when widened; ADR-030: an undesignated LINE longer than 3 mm with only one
                  # end inside the relief is trimmed to the relief boundary instead of deleted. Both
                  # ends inside, or length ≤ 3 mm, still deletes. A longer line whose end already lies
-                 # on the boundary and whose body stays outside is left unchanged. Designated folds
-                 # are never deleted; place_corner trims them to the final relief contour with the
-                 # export rule (ADR-031 / ADR-032). ISSUE-026/ADR-002: CIRCLE flagged iff it
+                 # on the boundary and whose body stays outside is left unchanged. ADR-042: attachment
+                 # cascade never default-deletes an undesignated Seg longer than 3 mm when ≥1 end is
+                 # off the cut-back stub — keep + warning lead-in CASCADE_LONG_KEEP (once); both ends
+                 # on the stub still CASCADE_DANGLING+delete; sticky delete still flags. Designated
+                 # folds are never deleted; place_corner trims them to the final relief contour with
+                 # the export rule (ADR-031 / ADR-032). ISSUE-026/ADR-002: CIRCLE flagged iff it
                  # intersects the removed region beyond tangency (disk / capsule); 4× window is not
                  # a CIRCLE prefilter. MTEXT still window-flagged. KEPT_INTERSECTS shares that
                  # predicate.) → edge rebuild (ADR-003 ops; classic: UNIQUE
@@ -292,6 +295,19 @@ def fillet_two_lines(primitives: list[Entity], eid1: str, eid2: str,
                   # (pending-fillet). Not a Dogbone. Refusals: RADIUS / SAME_EDGE /
                   # UNKNOWN_EDGE / PARALLEL / SHALLOW / NOT_HOSTABLE /
                   # DEGENERATE_HINT / TANGENT.
+
+def close_pocket(primitives: list[Entity], eid1: str, eid2: str,
+                 hint1: Pt, hint2: Pt, r: float,
+                 *,
+                 eps_construction: float = EPS_CONSTRUCTION,
+                 eps_coincide: float = EPS_COINCIDE) -> EditResult
+                  # ADR-044: pocket closer (geometry only, add-only). Each hint
+                  # picks which wall endpoint is on the close side. Adds two
+                  # tangent Arcs (radius r) + one connector Seg; no trims /
+                  # deletions; walls unchanged. Not a Dogbone. Non-parallel OK
+                  # if finite segments do not intersect. Refusals: POCKET_CLOSER /
+                  # SAME_EDGE / UNKNOWN_EDGE / DEGENERATE_HINT / INTERSECT /
+                  # TOO_NARROW / STRIP / TANGENT.
 ```
 
 **Promotion/reconciliation rules (ADR-012):** every `Rebuild/Trim/Deletion` references member eids; `Model.apply_corner` replaces the member run with the rebuilt composite (registered under the promoted eid), migrates protected-set references from members to the composite, and asserts no member eid is referenced twice. Entities whose attachment endpoint lands on a rebuilt edge's removed portion (± EPS_COINCIDE) are deleted by the attachment-cascade rule and flagged (editable, sticky).
@@ -344,8 +360,8 @@ def run_corner_workflow_clicks(canvas, click_seq: list[tuple[float, float]]) -> 
 | Concern | Module | Note |
 |---|---|---|
 | hit-testing, EPS_PICK derivation, edge promotion | `rules/` | headless-testable; UI only converts screen→world |
-| snapshot/undo/redo/revert, flag-decision persistence | `model/` | flags travel in snapshots (sticky per session; Revert-to-Original clears). Redo (ADR-027) keeps the state undo leaves; a new push, revert, fold designation, or sticky flag decision clears it. The pending queue is not in the snapshot |
-| pending-corner undo | `ui/` | ADR-016(j) record, ADR-029 history: confirm depth, Apply All batch restore, newest-first removal. Revert keeps the queue and drops that history |
+| snapshot/undo/redo/revert, flag-decision persistence | `model/` | committed flags travel in snapshots (sticky once applied per ADR-043; Revert-to-Original clears). Redo (ADR-027/043) keeps the state undo leaves; a new push, revert, fold designation, or **committed** sticky flag decision clears it. The pending queue is not in the snapshot |
+| pending-corner undo | `ui/` | ADR-016(j)/043: `PendingCorner` carries `flag_answers`; ADR-029 history: confirm depth, Apply All batch restore, newest-first removal. Revert keeps the queue, strips `flag_answers`, and drops that history |
 | zoom transform (px↔world) | `ui/` | but EPS_PICK derivation (px→world formula) lives in `rules/filters.py` |
 | annotation model + history, arrow resolution, picking, auto-text, note geometry, hit-test, sidecar JSON | `annotate/` | ADR-037/038/039; pure: imports stdlib + `geometry` only; ALL geometry tolerances live here (`matching_circle_eids`), never in `ui/` (ADR-006); never imported by `dxf_io/` |
 | PDF drawing writer (reportlab) | `pdf_io/` | ADR-037e/038f/039; the ONLY reportlab importer; may import reportlab, `geometry`, `model`, `annotate`, `dxf_io.export`; never tkinter, never `ezdxf` directly (transitive via `dxf_io.export` accepted); `ui/` imports it lazily |

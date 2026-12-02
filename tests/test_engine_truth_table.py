@@ -10,11 +10,14 @@ from geometry.entities import Arc, Circ, Dogbone, PointEnt, Pt, Seg, Side, TextE
 from model.model import Model
 from model.state import ModelState
 from rules.engine import (
+    CASCADE_LONG_KEEP,
     DELETE_MAX_MM,
+    _cascade,
     arc_crosses_circle,
     fold_circle_intersections,
     place_corner,
 )
+from geometry.tolerances import EPS_COINCIDE
 
 C_CENTER = Pt(1.122532, -1.122532)
 R = 1.5875
@@ -280,3 +283,146 @@ def test_engine_arc_crosses_circle_helper():
     # concentric: no crossing points
     conc = Arc("c", C_CENTER, 2.0, 0.0, 360.0)
     assert not arc_crosses_circle(conc, C_CENTER, R, 1e-3)
+
+
+# --- ADR-042: long T-junction on rebuild overshoot (servo-class) ---
+
+
+def _overshoot_prims(bend: Seg, stub: Seg | None = None):
+    """Horizontal e2 overshoots +x past apex; Side(-1)/flip+1 → center in Q2.
+
+    Bend tip on the overshoot outside the disk (dist≈1.630 > R); body away
+    from the disk so the truth table does not raise CHORD_CROSSER.
+    """
+    prims = [
+        Seg("e1", Pt(0.0, 0.0), Pt(0.0, 10.0)),
+        Seg("e2", Pt(-10.0, 0.0), Pt(1.065, 0.0)),
+        bend,
+    ]
+    if stub is not None:
+        prims.append(stub)
+    return prims
+
+
+def _place_overshoot(prims, **kw):
+    return place_corner(
+        prims, "e1", "e2", Side(-1), R, kw.pop("folds", set()), kw.pop("dbs", []),
+        side_flip=+1, **kw,
+    )
+
+
+def test_engine_truth_table_long_tjunction_outside_disk_cascade_keeps():
+    # Servo pin: tip on cut-back overshoot, outside disk; short stub forces
+    # a second cascade pass so the keep-warning must stay single.
+    bend = Seg("bend", Pt(0.06, 0.0), Pt(0.06, -20.0))
+    stub = Seg("stub", Pt(0.5, 0.0), Pt(0.5, -2.0))
+    assert go.dist(bend.a, bend.b) > DELETE_MAX_MM
+    assert go.dist(stub.a, stub.b) <= DELETE_MAX_MM
+    res = _place_overshoot(_overshoot_prims(bend, stub))
+    assert res.ok
+    assert "bend" not in res.deletions
+    assert "stub" in res.deletions
+    assert not any(f.eid == "bend" for f in res.flags)
+    assert any(f.eid == "stub" and f.reason == "CASCADE_DANGLING" for f in res.flags)
+    keep_warns = [w for w in res.warnings if w.startswith(CASCADE_LONG_KEEP)]
+    assert len(keep_warns) == 1
+    assert "bend" in keep_warns[0]
+    assert not any(t.eid == "bend" for t in res.trims)
+    tip_dist = go.dist(bend.a, res.dogbone.center)
+    assert tip_dist > R
+    assert not go.in_disk(bend.a, res.dogbone.center, R, EPS_COINCIDE)
+
+
+def test_engine_truth_table_cascade_length_boundaries():
+    short = Seg("short", Pt(0.06, 0.0), Pt(0.06, -2.9))
+    longish = Seg("longish", Pt(0.06, 0.0), Pt(0.06, -3.1))
+    assert go.dist(short.a, short.b) < DELETE_MAX_MM
+    assert go.dist(longish.a, longish.b) > DELETE_MAX_MM
+    res_s = _place_overshoot(_overshoot_prims(short))
+    assert res_s.ok and "short" in res_s.deletions
+    assert any(f.eid == "short" and f.reason == "CASCADE_DANGLING" for f in res_s.flags)
+    res_l = _place_overshoot(_overshoot_prims(longish))
+    assert res_l.ok and "longish" not in res_l.deletions
+    assert not any(f.eid == "longish" for f in res_l.flags)
+    assert sum(1 for w in res_l.warnings if w.startswith(CASCADE_LONG_KEEP)) == 1
+
+
+def test_engine_truth_table_cascade_long_sticky_delete_still_flags():
+    bend = Seg("bend", Pt(0.06, 0.0), Pt(0.06, -20.0))
+    res = _place_overshoot(
+        _overshoot_prims(bend), flag_decisions={"bend": "delete"}
+    )
+    assert res.ok
+    assert "bend" in res.deletions
+    fl = next(f for f in res.flags if f.eid == "bend")
+    assert fl.reason == "CASCADE_DANGLING" and fl.decision == "delete"
+    assert not any(w.startswith(CASCADE_LONG_KEEP) for w in res.warnings)
+
+
+def test_engine_truth_table_cascade_both_ends_on_removed_still_deletes():
+    # Direct _cascade: both attachment points on the cut-back stub → still
+    # tear-scrap behavior even when length > DELETE_MAX_MM (ADR-042 guard).
+    bridge = Seg("bridge", Pt(1.0, 0.0), Pt(-2.2, 0.0))
+    assert go.dist(bridge.a, bridge.b) > DELETE_MAX_MM
+    deletions: list[str] = []
+    flags: list = []
+    warnings: list[str] = []
+    removed = [(Pt(1.065, 0.0), Pt(-2.245, 0.0))]
+    _cascade(
+        [bridge],
+        deletions,
+        flags,
+        warnings,
+        removed,
+        protected=set(),
+        flag_decisions={},
+        eps_coincide=EPS_COINCIDE,
+        flagged=set(),
+        trimmed=set(),
+    )
+    assert "bridge" in deletions
+    assert any(f.eid == "bridge" and f.reason == "CASCADE_DANGLING" for f in flags)
+    assert not any(w.startswith(CASCADE_LONG_KEEP) for w in warnings)
+
+
+def test_engine_truth_table_cascade_long_keep_short_stub_still_transits():
+    # Short stub shares the kept bend's tip vertex on the removed portion —
+    # contact there does not count as a remaining neighbor; stub still goes.
+    bend = Seg("bend", Pt(0.06, 0.0), Pt(0.06, -20.0))
+    stub = Seg("stub", Pt(0.06, 0.0), Pt(0.06, -2.0))
+    res = _place_overshoot(_overshoot_prims(bend, stub))
+    assert res.ok
+    assert "bend" not in res.deletions and "stub" in res.deletions
+    assert any(f.eid == "stub" and f.reason == "CASCADE_DANGLING" for f in res.flags)
+
+
+def test_engine_truth_table_cascade_long_keep_under_entry_widen():
+    # Acute notch widens (ADR-032). Cascade has no capsule-specific branch;
+    # a long T-junction that only butts the cut-back stub is still kept.
+    from rules.engine import ENTRY_WIDENED
+    from tests.test_rules_entry_widen_geometry import _acute_notch, _place_air
+
+    prims, apex = _acute_notch(40.0)
+    e1 = next(e for e in prims if isinstance(e, Seg) and e.eid == "e1")
+    e2 = next(e for e in prims if isinstance(e, Seg) and e.eid == "e2")
+    n = math.sqrt(1000.0)
+    d1 = (30.0 / n, -10.0 / n)
+    # Single Seg through apex with overshoot behind the apex (rebuild subject).
+    e1_long = Seg(
+        "e1",
+        Pt(apex.x - 1.065 * d1[0], apex.y - 1.065 * d1[1]),
+        e1.b,
+    )
+    tip = Pt(apex.x - 0.06 * d1[0], apex.y - 0.06 * d1[1])
+    # Perpendicular to flank, away from air (+x bisector) → toward -x.
+    far = Pt(tip.x - 20.0, tip.y)
+    bend = Seg("bend", tip, far)
+    assert go.dist(bend.a, bend.b) > DELETE_MAX_MM
+    res = _place_air([e1_long, e2, bend])
+    assert res.ok
+    assert ENTRY_WIDENED in res.warnings
+    assert "bend" not in res.deletions
+    assert not any(
+        f.eid == "bend" and f.reason == "CASCADE_DANGLING" and f.decision is None
+        for f in res.flags
+    )

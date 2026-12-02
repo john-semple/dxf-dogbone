@@ -77,7 +77,11 @@ class ApplyQueue:
         self.queue.clear()
 
     def _place(self, pending: PendingCorner) -> CornerResult:
-        """Live re-place against the CURRENT model (ADR-016(k))."""
+        """Live re-place against the CURRENT model (ADR-016(k)).
+
+        Merges committed sticky decisions with this corner's queued
+        ``flag_answers`` (ADR-043).
+        """
         from rules.engine import place_corner  # ui may import rules
 
         return place_corner(
@@ -88,7 +92,10 @@ class ApplyQueue:
             pending.r,
             set(self.model.state.fold_eids),
             list(self.model.state.dogbones),
-            flag_decisions=dict(self.model.state.flag_decisions),
+            flag_decisions={
+                **self.model.state.flag_decisions,
+                **pending.flag_answers,
+            },
             db_id=pending.db_id,
             side_flip=pending.side_flip,
         )
@@ -395,25 +402,49 @@ class ApplyAllWorkflowUI(WorkflowUI):
         self._notify_queue()
 
     # ------------------------------------------------------------- ports
-    def apply(self, res: CornerResult) -> None:
+    def _merged_flag_decisions(self) -> dict[str, str]:
+        """Committed + every queued corner's answers + provisional (ADR-043)."""
+        merged = dict(self.model.state.flag_decisions)
+        for p in self.queue.queue:
+            merged.update(p.flag_answers)
+        merged.update(self.fsm.provisional_flags)
+        return merged
+
+    def apply(self, res: CornerResult | None) -> None:
         """M4 override: Confirm = enqueue, never mutate (the batch
-        driver owns mutation)."""
+        driver owns mutation).
+
+        ``flag_answers`` are taken from the confirm-time ``CornerResult``
+        so shared eids answered via model sticky or other queued corners
+        travel with this item (ADR-043).
+        """
         pending = self.fsm.pending
         if pending is not None:
             # adopt the CURRENT radius (WYSIWYG with ADR-016(k)):
             # queued pendings re-place with the current R at Apply
             # All — mixed-tool parts apply in separate batches.
             from dataclasses import replace
-            self.queue.enqueue(replace(pending, r=self.radius()))
+            answers: dict[str, str] = {}
+            if res is not None:
+                answers = {
+                    f.eid: f.decision
+                    for f in res.flags
+                    if f.decision is not None
+                }
+            self.queue.enqueue(
+                replace(pending, r=self.radius(), flag_answers=answers)
+            )
             # Depth after this confirm. A later trim or Apply All
             # pushes, so Undo restores that drawing change first.
             self._unapplied_depths.append(len(self.stack))
         self._notify_queue()
 
     def decide_flag(self, flag, kind: str) -> str | None:
-        """A sticky flag decision mutates the model without its own
-        snapshot. That abandons the redo branch (ADR-027)."""
-        self.stack.discard_redo()
+        """Return a harness decision only (ADR-043).
+
+        Provisional answers do not clear redo; ``apply_corner`` commit
+        after Apply All's push is the sticky write (ADR-027/043).
+        """
         return super().decide_flag(flag, kind)
 
     def radius(self) -> float:
@@ -617,13 +648,20 @@ class ApplyAllWorkflowUI(WorkflowUI):
 
     def revert_to_original(self) -> bool:
         """Revert-to-Original: load snapshot + clear flag_decisions
-        (ADR-009) + empty undo stack. The pending queue is KEPT (user
-        decision 5: eids are stable; re-placed at use)."""
+        (ADR-009/043) + empty undo stack. The pending queue is KEPT
+        (user decision 5) but every item's ``flag_answers`` is stripped
+        so a later Apply All skips pending-flag corners instead of
+        silently reusing pre-revert answers.
+        """
         if self.stack.load_snapshot is None:
             return False
         self.stack.revert()
         # The queue stays (decision 5). Its corners are no longer undo steps.
         self.clear_unapplied_undo()
+        from dataclasses import replace
+        self.queue.queue = [
+            replace(p, flag_answers={}) for p in self.queue.queue
+        ]
         # Revert is the one deliberate refit (user ruling 2026-11-04):
         # back to the whole original part.
         self.viewer.set_model(self.model.state)

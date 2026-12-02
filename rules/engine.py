@@ -45,7 +45,10 @@ K_OVERSHOOT = 5.0  # SPEC §11.4: apex within K*R of each edge segment
 HALF_ANGLE_MIN_DEG = 15.0  # SPEC §11.4 band (constants, tunable)
 HALF_ANGLE_MAX_DEG = 165.0
 WINDOW_FACTOR = 4.0  # SPEC §11.5: 4x tool DIAMETER window (prefilter only)
-DELETE_MAX_MM = 3.0  # ADR-030: longer undesignated lines are trimmed, not deleted
+DELETE_MAX_MM = 3.0  # ADR-030 / ADR-042: longer undesignated lines are not tear debris
+CASCADE_LONG_KEEP = (
+    "CASCADE_LONG_KEEP:"
+)  # ADR-042 lead-in; full string includes eid + length note
 
 # ADR-032 pinned strings (asserted by tests)
 ENTRY_WIDENED = (
@@ -333,13 +336,18 @@ def _cascade(
     classes flow through the flagged flow, never cascade-deleted; one flag
     per eid per result). ADR-030: a line trimmed to the circle is skipped
     too — its inside end is about to move, so the old end lying on a
-    removed edge portion is not a dangling line. Default (absent decision) = delete + flag;
-    "keep" survives; an INVALID decision is ignored -> pending, never
-    auto-deleted (ADR-016(c)), with a warning."""
+    removed edge portion is not a dangling line. ADR-042: an undesignated
+    Seg longer than DELETE_MAX_MM with at least one end off the cut-back
+    stub is kept (CASCADE_LONG_KEEP warning once via long_kept); both ends
+    on removed portions still flag-and-delete; sticky "delete" still flags.
+    Default (absent decision) = delete + flag; "keep" survives; an INVALID
+    decision is ignored -> pending, never auto-deleted (ADR-016(c)), with
+    a warning."""
     adjacency = build_adjacency(primitives, eps_coincide)
     by_eid = {e.eid: e for e in primitives}
     deleted = set(deletions)
     cascade_flagged: set[str] = set()
+    long_kept: set[str] = set()
     options = frozenset({"delete", "keep"})
     changed = True
     while changed:
@@ -352,6 +360,7 @@ def _cascade(
                 or e.eid in flagged
                 or e.eid in cascade_flagged
                 or e.eid in trimmed
+                or e.eid in long_kept
             ):
                 continue
             aps = attachment_points(e)
@@ -382,6 +391,26 @@ def _cascade(
             if not remaining:
                 raw = flag_decisions.get(e.eid)
                 invalid = raw is not None and raw not in options
+                # ADR-042: long Seg with ≥1 end off the cut-back stub is not
+                # tear debris — keep once, no flag (absent decision only).
+                if (
+                    raw is None
+                    and isinstance(e, Seg)
+                    and go.dist(e.a, e.b) > DELETE_MAX_MM
+                    and any(
+                        all(
+                            go.point_seg_dist(Pt(*p), old, new) > eps_coincide
+                            for (old, new) in removed_portions
+                        )
+                        for p in aps
+                    )
+                ):
+                    warnings.append(
+                        f"{CASCADE_LONG_KEEP} {e.eid} length > {DELETE_MAX_MM}; "
+                        f"left unchanged"
+                    )
+                    long_kept.add(e.eid)
+                    continue
                 # dangles: flag always (ADR-012(b)); delete only on absent or
                 # "delete" — an INVALID decision is pending, never destructive
                 # (ADR-016(c)); "keep" survives

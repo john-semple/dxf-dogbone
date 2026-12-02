@@ -66,14 +66,20 @@ def test_panels_are_ordered_collapsible_sections():
         assert fold.section.title == msg.SECTION_FOLDS
         assert str(fold.mode_btn.cget("style")) == "FoldMode.TButton"
         assert tools.section.title == msg.SECTION_TOOLS
-        assert set(tools._buttons) == {"trim", "extend", "complete", "radius"}
+        assert set(tools._buttons) == {
+            "trim", "extend", "complete", "radius", "pocket_closer"}
         assert tools._buttons["trim"].cget("text") == msg.TRIM_MODE_TOGGLE_ON
         assert tools._buttons["radius"].cget("text") == msg.RADIUS_MODE_TOGGLE_ON
+        assert tools._buttons["pocket_closer"].cget("text") == (
+            msg.POCKET_CLOSER_MODE_TOGGLE_ON)
         assert tools.trim_panel.hint.cget("text") == msg.TRIM_HINT
         assert tools.radius_panel.hint.cget("text") == msg.RADIUS_HINT
+        assert tools.pocket_closer_panel.hint.cget("text") == (
+            msg.POCKET_CLOSER_HINT)
         # Row buttons own Start/Done; per-panel mode buttons stay packed-away.
         assert tools.trim_panel.mode_btn.winfo_manager() == ""
         assert tools.radius_panel.mode_btn.winfo_manager() == ""
+        assert tools.pocket_closer_panel.mode_btn.winfo_manager() == ""
         assert str(tool.revert_btn.cget("style")) == "Quiet.TButton"
         assert "3.175" in tool.dogbone._summary.cget("text")
         tool.dogbone.toggle()

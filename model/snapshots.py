@@ -19,10 +19,11 @@ Unbounded deep-copy stack over ``ModelState`` (documents are tiny —
   redo stack is empty.
 * ``discard_redo`` — a mutation that is not its own undo step (fold
   designation, sticky flag decision) abandons the redo branch.
-* ``revert`` — Revert-to-Original (ADR-001 + ADR-009): swap to the
-  load snapshot, CLEAR ``flag_decisions`` (their stickiness is
-  session-scope), and EMPTY both the undo stack and the redo stack.
-  The Revert button itself stays enabled.
+* ``revert`` — Revert-to-Original (ADR-001 + ADR-009/043): swap to the
+  load snapshot, CLEAR ``flag_decisions`` (committed sticky answers),
+  and EMPTY both the undo stack and the redo stack. The Revert button
+  itself stays enabled. (Queued ``flag_answers`` are stripped by the
+  UI layer — ADR-043.)
 
 Snapshots are full ``ModelState`` deep copies, so ``flag_decisions``
 travel in them (CONTRACTS 1; ADR-013 loop-2 amendment: a trim decision

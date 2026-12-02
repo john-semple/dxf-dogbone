@@ -138,7 +138,9 @@ def test_chord_card_stays_put_and_highlights_one_entity(monkeypatch):
         _click(ui, "delete")
         second = ui._pending_chord()
         assert second is not None and second.eid != first.eid
-        assert ui.model.state.flag_decisions[first.eid] == "delete"
+        # ADR-043: card writes provisional only until apply commits
+        assert first.eid not in ui.model.state.flag_decisions
+        assert ui.fsm.provisional_flags[first.eid] == "delete"
         assert ui._dock is dock
         assert _place(ui) == origin
         assert ui._hits["delete"] == delete_hit
@@ -148,7 +150,8 @@ def test_chord_card_stays_put_and_highlights_one_entity(monkeypatch):
 
         _click(ui, "delete")
         assert ui._pending_chord() is None
-        assert ui.model.state.flag_decisions[second.eid] == "delete"
+        assert second.eid not in ui.model.state.flag_decisions
+        assert ui.fsm.provisional_flags[second.eid] == "delete"
         assert ui._dock is dock
         confirm_box = _place(ui)
         assert confirm_box[3] < origin[3]
@@ -165,6 +168,9 @@ def test_chord_card_stays_put_and_highlights_one_entity(monkeypatch):
         ui._on_left(SimpleNamespace(x=cx, y=cy))
         assert len(ui.model.state.dogbones) == n + 1
         assert ui.viewer._pan_from is None
+        # M3 apply commits provisional answers into ModelState
+        assert ui.model.state.flag_decisions[first.eid] == "delete"
+        assert ui.model.state.flag_decisions[second.eid] == "delete"
     finally:
         root.destroy()
 
@@ -211,7 +217,8 @@ def test_stale_local_click_still_hits_the_button():
             x_root=ui._dock.winfo_rootx() + (x1 + x2) / 2,
             y_root=ui._dock.winfo_rooty() + (y1 + y2) / 2,
         ))
-        assert ui.model.state.flag_decisions[flag.eid] == "delete"
+        assert flag.eid not in ui.model.state.flag_decisions
+        assert ui.fsm.provisional_flags[flag.eid] == "delete"
     finally:
         root.destroy()
 
@@ -268,7 +275,8 @@ def test_other_flags_use_the_same_card(monkeypatch):
         assert y + (dy1 + dy2) / 2 == pytest.approx(h - 90.0, abs=1)
 
         _click(ui, "delete")
-        assert ui.model.state.flag_decisions[flag.eid] == "delete"
+        assert flag.eid not in ui.model.state.flag_decisions
+        assert ui.fsm.provisional_flags[flag.eid] == "delete"
         assert ui._pending_flag() is None
         assert ui._dock.find_withtag("body") == ()
         assert ui._hits.keys() == {"confirm"}

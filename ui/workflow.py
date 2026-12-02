@@ -70,13 +70,22 @@ class WorkflowState(Enum):
 
 @dataclass(frozen=True)
 class PendingCorner:
-    """ADR-016(j): a picked corner awaiting apply — lives in the UI layer."""
+    """ADR-016(j): a picked corner awaiting apply — lives in the UI layer.
+
+    ``flag_answers`` are provisional Delete/Keep/Trim choices for this
+    queued corner (ADR-043). They are not in ``ModelState`` until
+    ``apply_corner`` commits them. ``compare``/``hash`` ignore the dict
+    so frozen identity stays edge/side/r based.
+    """
     edge1_eid: str
     edge2_eid: str
     side: Side
     side_flip: int
     r: float
     db_id: str
+    flag_answers: dict[str, str] = field(
+        default_factory=dict, compare=False, hash=False
+    )
 
 
 @dataclass
@@ -164,6 +173,8 @@ class WorkflowFSM:
     inline: str | None = None
     status: str = msg.STATUS_IDLE
     applied_count: int = 0
+    # ADR-043: preview-only Delete/Keep answers; committed in apply_corner
+    provisional_flags: dict[str, str] = field(default_factory=dict)
 
     # ------------------------------------------------------------ helpers
     def _clear_pick(self) -> None:
@@ -173,6 +184,7 @@ class WorkflowFSM:
         self.pending = None
         self.preview = None
         self.inline = None
+        self.provisional_flags.clear()
 
     def _restart(self, status: str) -> None:
         """Esc/right-click: back to IDLE, no partial state survives."""
@@ -247,6 +259,7 @@ class WorkflowFSM:
         if self.state != WorkflowState.GHOSTS_VISIBLE:
             return
         assert self.edge1_eid and self.edge2_eid
+        self.provisional_flags.clear()
         pending = PendingCorner(
             edge1_eid=self.edge1_eid,
             edge2_eid=self.edge2_eid,
@@ -264,6 +277,7 @@ class WorkflowFSM:
             # stay in GHOSTS_VISIBLE so another ghost ray can be tried
             self.pending = None
             self.preview = None
+            self.provisional_flags.clear()
             self.refusals = list(res.refusals)
             self.state = WorkflowState.GHOSTS_VISIBLE
             self.status = msg.STATUS_GHOSTS
@@ -287,7 +301,7 @@ class WorkflowFSM:
     def recompute(self) -> None:
         """ADR-016(k): re-place against the live model (never a stale
         result). Called after every flag decision so the preview honors
-        current decisions (ADR-009 sticky, no re-prompting)."""
+        provisional + queued + committed answers (ADR-043)."""
         if self.pending is None:
             return
         self._enter_preview(self.ports.place_preview(self.pending))
@@ -410,6 +424,15 @@ class WorkflowUI:
     def ghosts(self, edge1_eid: str, edge2_eid: str, r: float):
         return ghost_candidates(self._primitives(), edge1_eid, edge2_eid, r)
 
+    def _merged_flag_decisions(self) -> dict[str, str]:
+        """Committed sticky + preview provisional (ADR-043).
+
+        Subclasses with an Apply queue also fold in queued ``flag_answers``.
+        """
+        merged = dict(self.model.state.flag_decisions)
+        merged.update(self.fsm.provisional_flags)
+        return merged
+
     def place_preview(self, pending: PendingCorner) -> CornerResult:
         return place_corner(
             self._primitives(),
@@ -419,23 +442,23 @@ class WorkflowUI:
             pending.r,
             set(self.model.state.fold_eids),
             list(self.model.state.dogbones),
-            flag_decisions=dict(self.model.state.flag_decisions),
+            flag_decisions=self._merged_flag_decisions(),
             db_id=pending.db_id,
             side_flip=pending.side_flip,
         )
 
     def decide_flag(self, flag: Flag, kind: str) -> str | None:
-        """Yes/no for the headless harness (ADR-009 sticky per session).
+        """Yes/no for the headless harness. Returns the decision only.
 
-        The interactive card does not call this. A harness replaces it.
-        Yes = delete, no = keep (trim stays engine-scripted)."""
+        Callers (``_prompt_pending_flags``) write it into
+        ``fsm.provisional_flags``. The interactive card does not call
+        this. Yes = delete, no = keep (trim stays engine-scripted).
+        """
         from tkinter import messagebox  # late: headless tests never hit it
         text = msg.FLAG_PROMPT_TEXT.format(kind=kind, eid=flag.eid,
                                            reason=flag.reason)
         yes = messagebox.askyesno(msg.FLAG_PROMPT_TITLE, text)
-        decision = "delete" if yes else "keep"
-        self.model.state.flag_decisions[flag.eid] = decision
-        return decision
+        return "delete" if yes else "keep"
 
     def apply(self, res: CornerResult) -> None:
         self.model.apply_corner(res)
@@ -1016,16 +1039,18 @@ class WorkflowUI:
         self.confirm_click()
 
     def _choose_chord(self, decision: str) -> None:
-        """Record one flag answer and update the dock in place.
+        """Record one provisional flag answer and update the dock in place.
 
         Does not rebuild the frame or call ``_sync_view``: destroying the
         button between the two halves of a double-click would drop the
-        second click onto the canvas.
+        second click onto the canvas. Answers stay in
+        ``fsm.provisional_flags`` until Confirm copies them onto the
+        queued ``PendingCorner`` (ADR-043).
         """
         flag = self._pending_flag()
         if flag is None or self._dock is None:
             return
-        self.model.state.flag_decisions[flag.eid] = decision
+        self.fsm.provisional_flags[flag.eid] = decision
         self.fsm.notify_flag_decision()
         if self.fsm.state != WorkflowState.SIDE_PICKED or self._dock is None:
             self._sync_view()
@@ -1258,19 +1283,20 @@ class WorkflowUI:
         self._outline_entity(e, FLAG_COLOR, CHORD_FOCUS_WIDTH, self.CHORD_TAG)
 
     def _prompt_pending_flags(self) -> None:
-        """First occurrence → prompt yes/no; decision persisted via
-        model.flag_decisions[eid] (sticky; recompute honors existing
-        decisions — no re-prompting; ADR-009).
+        """First occurrence → prompt yes/no into provisional_flags (ADR-043).
 
         Headless harness entry. The interactive preview uses the side card
-        for every pending flag and does not call this.
+        for every pending flag and does not call this. ``decide_flag``
+        returns the choice only; this method stores it.
         """
         res = self.fsm.preview
         if res is None:
             return
         for f in res.flags:
             if f.decision is None:
-                self.decide_flag(f, self._kind_of(f.eid))
+                dec = self.decide_flag(f, self._kind_of(f.eid))
+                if dec is not None:
+                    self.fsm.provisional_flags[f.eid] = dec
         self.fsm.notify_flag_decision()  # re-place with decisions (ADR-016(k))
 
     def _kind_of(self, eid: str) -> str:

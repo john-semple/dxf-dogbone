@@ -218,6 +218,7 @@ class App:
         self.extend_panel = self.tools_panel.extend_panel
         self.complete_panel = self.tools_panel.complete_panel
         self.radius_panel = self.tools_panel.radius_panel
+        self.pocket_closer_panel = self.tools_panel.pocket_closer_panel
         # ADR-037 / ADR-039: Annotate is appended BELOW Tools (collapsed until
         # the mode is entered). Always-on overlay via the Viewer painter hook.
         self._sidecar_refused = False
@@ -342,6 +343,11 @@ class App:
         if (self.radius_panel is not None
                 and self.radius_panel.fsm.mode == RadiusMode.ON):
             self.radius_panel._on_esc(None)
+            return "break"
+        from ui.pocket_closer_fsm import PocketCloserMode
+        if (self.pocket_closer_panel is not None
+                and self.pocket_closer_panel.fsm.mode == PocketCloserMode.ON):
+            self.pocket_closer_panel._on_esc(None)
             return "break"
         if self.workflow is not None:
             self.workflow._on_esc(None)
